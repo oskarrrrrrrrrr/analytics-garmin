@@ -18,3 +18,6 @@ pubspec_overrides.yaml
 **/illness-validation-data/
 *.illness.csv
 tool/illness_validation/out/
+
+# The MCP server is an application: pin its dependency graph.
+!mcp/pubspec.lock

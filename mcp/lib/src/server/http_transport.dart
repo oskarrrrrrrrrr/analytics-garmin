@@ -1,0 +1,289 @@
+// MCP Streamable HTTP transport (spec 2025-06-18), request/response subset.
+//
+//   POST   /mcp   one JSON-RPC message; requests get a JSON response, notifications 202
+//   GET    /mcp   405: this server never pushes, so there is no SSE stream
+//   DELETE /mcp   end the session named by Mcp-Session-Id
+//   GET    /healthz  liveness, no data, no auth
+//
+// Every /mcp call needs `Authorization: Bearer <token>` (constant-time
+// compared). Browser Origins are rejected unless allow-listed (DNS
+// rebinding). Meant to sit behind a TLS-terminating reverse proxy; it speaks
+// plain HTTP itself and binds to 127.0.0.1 by default.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:stream_channel/stream_channel.dart';
+
+import '../service/health_service.dart';
+import 'mcp_server.dart';
+
+class HttpTransportConfig {
+  final InternetAddress host;
+  final int port;
+
+  /// Required unless [allowNoAuth] (only honoured on loopback).
+  final String? bearerToken;
+  final bool allowNoAuth;
+  final Set<String> allowedOrigins;
+  final Duration sessionIdle;
+  final int maxSessions;
+  final int maxBodyBytes;
+
+  HttpTransportConfig({
+    InternetAddress? host,
+    this.port = 8765,
+    this.bearerToken,
+    this.allowNoAuth = false,
+    this.allowedOrigins = const {},
+    this.sessionIdle = const Duration(hours: 1),
+    this.maxSessions = 16,
+    this.maxBodyBytes = 1 << 20,
+  }) : host = host ?? InternetAddress.loopbackIPv4;
+}
+
+class _Session {
+  final String id;
+  final HealthMcpServer server;
+  final StreamController<String> toServer;
+  final Map<Object, Completer<Object?>> pending = {};
+  DateTime lastSeen = DateTime.now();
+  _Session(this.id, this.server, this.toServer);
+}
+
+class McpHttpServer {
+  final HealthService service;
+  final HttpTransportConfig config;
+  final void Function(String)? log;
+  final _sessions = <String, _Session>{};
+  final _authFailures = <String, List<DateTime>>{};
+  HttpServer? _http;
+  Timer? _reaper;
+
+  McpHttpServer(this.service, this.config, {this.log}) {
+    final token = config.bearerToken;
+    if ((token == null || token.length < 32) &&
+        !(config.allowNoAuth && config.host.isLoopback)) {
+      throw ArgumentError(
+          'HTTP transport needs a bearer token of at least 32 characters '
+          '(run `health_mcp http-token`), or --no-auth on a loopback address.');
+    }
+  }
+
+  int get port => _http!.port;
+
+  Future<void> start() async {
+    _http = await HttpServer.bind(config.host, config.port);
+    _http!.autoCompress = false;
+    _reaper = Timer.periodic(const Duration(minutes: 5), (_) => _reap());
+    _http!.listen((req) => _handle(req).catchError((Object e) {
+          log?.call('request failed: $e');
+          try {
+            req.response.statusCode = HttpStatus.internalServerError;
+            req.response.close();
+          } catch (_) {}
+        }));
+  }
+
+  Future<void> close() async {
+    _reaper?.cancel();
+    for (final s in _sessions.values.toList()) {
+      await _end(s);
+    }
+    await _http?.close(force: true);
+  }
+
+  void _reap() {
+    final cutoff = DateTime.now().subtract(config.sessionIdle);
+    for (final s in _sessions.values.toList()) {
+      if (s.lastSeen.isBefore(cutoff)) _end(s);
+    }
+  }
+
+  Future<void> _end(_Session s) async {
+    _sessions.remove(s.id);
+    for (final c in s.pending.values) {
+      if (!c.isCompleted) c.complete(null);
+    }
+    await s.server.shutdown();
+    await s.toServer.close();
+  }
+
+  Future<void> _handle(HttpRequest req) async {
+    final res = req.response;
+    res.headers.set('Cache-Control', 'no-store');
+    if (req.uri.path == '/healthz' && req.method == 'GET') {
+      res.write('ok');
+      return res.close();
+    }
+    if (req.uri.path != '/mcp') return _reply(res, HttpStatus.notFound, 'not found');
+
+    final origin = req.headers.value('origin');
+    if (origin != null && !config.allowedOrigins.contains(origin)) {
+      return _reply(res, HttpStatus.forbidden, 'origin not allowed');
+    }
+    if (!_authorized(req)) {
+      res.headers.set('WWW-Authenticate', 'Bearer realm="health-mcp"');
+      return _reply(res, HttpStatus.unauthorized, 'unauthorized');
+    }
+
+    switch (req.method) {
+      case 'POST':
+        return _post(req);
+      case 'DELETE':
+        final s = _sessions[req.headers.value('mcp-session-id') ?? ''];
+        if (s == null) return _reply(res, HttpStatus.notFound, 'unknown session');
+        await _end(s);
+        return _reply(res, HttpStatus.ok, '');
+      case 'GET':
+        res.headers.set('Allow', 'POST, DELETE');
+        return _reply(res, HttpStatus.methodNotAllowed, 'no server-initiated stream');
+      default:
+        return _reply(res, HttpStatus.methodNotAllowed, 'method not allowed');
+    }
+  }
+
+  bool _authorized(HttpRequest req) {
+    final token = config.bearerToken;
+    if (token == null) return config.allowNoAuth && config.host.isLoopback;
+    final ip = req.connectionInfo?.remoteAddress.address ?? '?';
+    final now = DateTime.now();
+    final fails = (_authFailures[ip] ?? [])
+      ..removeWhere((t) => now.difference(t) > const Duration(minutes: 10));
+    if (fails.length >= 20) return false; // simple brute-force brake
+    final header = req.headers.value(HttpHeaders.authorizationHeader) ?? '';
+    final ok = header.startsWith('Bearer ') && _constantTimeEquals(header.substring(7).trim(), token);
+    if (!ok) {
+      _authFailures[ip] = fails..add(now);
+    }
+    return ok;
+  }
+
+  Future<void> _post(HttpRequest req) async {
+    final res = req.response;
+    final accept = req.headers.value('accept') ?? '*/*';
+    if (!accept.contains('application/json') && !accept.contains('*/*')) {
+      return _reply(res, HttpStatus.notAcceptable, 'accept application/json');
+    }
+    final body = await _readBody(req);
+    if (body == null) return _reply(res, HttpStatus.requestEntityTooLarge, 'body too large');
+    Object? msg;
+    try {
+      msg = jsonDecode(body);
+    } on FormatException {
+      return _json(res, HttpStatus.badRequest, _rpcError(null, -32700, 'Parse error'));
+    }
+    if (msg is! Map) {
+      return _json(res, HttpStatus.badRequest, _rpcError(null, -32600, 'Send one JSON-RPC message per request'));
+    }
+
+    final isInit = msg['method'] == 'initialize';
+    _Session? session;
+    final sid = req.headers.value('mcp-session-id');
+    if (isInit) {
+      if (_sessions.length >= config.maxSessions) _evictOldest();
+      session = _newSession();
+    } else {
+      session = sid == null ? null : _sessions[sid];
+      if (session == null) {
+        return _json(res, sid == null ? HttpStatus.badRequest : HttpStatus.notFound,
+            _rpcError(msg['id'], -32001, sid == null ? 'Missing Mcp-Session-Id' : 'Session expired; initialize again'));
+      }
+    }
+    session.lastSeen = DateTime.now();
+
+    final id = msg['id'];
+    final isRequest = msg.containsKey('method') && id != null;
+    if (!isRequest) {
+      session.toServer.add(body);
+      return _reply(res, HttpStatus.accepted, '');
+    }
+    final c = Completer<Object?>();
+    session.pending[id as Object] = c;
+    session.toServer.add(body);
+    final answer = await c.future.timeout(const Duration(minutes: 5), onTimeout: () {
+      session!.pending.remove(id);
+      return _rpcError(id, -32603, 'Timed out');
+    });
+    res.headers.set('Mcp-Session-Id', session.id);
+    if (answer == null) {
+      return _json(res, HttpStatus.serviceUnavailable, _rpcError(id, -32603, 'Session closed'));
+    }
+    return _json(res, HttpStatus.ok, answer);
+  }
+
+  _Session _newSession() {
+    final id = _randomHex(16);
+    final toServer = StreamController<String>();
+    final fromServer = StreamController<String>();
+    final server = HealthMcpServer(
+        StreamChannel<String>.withCloseGuarantee(toServer.stream, fromServer.sink), service);
+    final s = _Session(id, server, toServer);
+    fromServer.stream.listen((raw) {
+      final decoded = jsonDecode(raw);
+      for (final m in decoded is List ? decoded : [decoded]) {
+        if (m is Map && m['id'] != null && !m.containsKey('method')) {
+          s.pending.remove(m['id'])?.complete(m);
+        }
+        // Server-to-client notifications and requests are dropped: there is
+        // no SSE stream, and this server never needs to ask the client.
+      }
+    });
+    _sessions[id] = s;
+    return s;
+  }
+
+  void _evictOldest() {
+    final oldest = _sessions.values.reduce((a, b) => a.lastSeen.isBefore(b.lastSeen) ? a : b);
+    _end(oldest);
+  }
+
+  Future<String?> _readBody(HttpRequest req) async {
+    final buf = BytesBuilder(copy: false);
+    await for (final chunk in req) {
+      buf.add(chunk);
+      if (buf.length > config.maxBodyBytes) return null;
+    }
+    return utf8.decode(buf.takeBytes(), allowMalformed: false);
+  }
+
+  static Map<String, Object?> _rpcError(Object? id, int code, String message) => {
+        'jsonrpc': '2.0',
+        'id': id,
+        'error': {'code': code, 'message': message},
+      };
+
+  static Future<void> _json(HttpResponse res, int status, Object? body) {
+    res.statusCode = status;
+    res.headers.contentType = ContentType.json;
+    res.write(jsonEncode(body));
+    return res.close();
+  }
+
+  static Future<void> _reply(HttpResponse res, int status, String text) {
+    res.statusCode = status;
+    if (text.isNotEmpty) res.write(text);
+    return res.close();
+  }
+}
+
+bool _constantTimeEquals(String a, String b) {
+  final x = utf8.encode(a);
+  final y = utf8.encode(b);
+  var diff = x.length ^ y.length;
+  for (var i = 0; i < max(x.length, y.length); i++) {
+    diff |= (i < x.length ? x[i] : 0) ^ (i < y.length ? y[i] : 0);
+  }
+  return diff == 0;
+}
+
+String _randomHex(int bytes) {
+  final r = Random.secure();
+  return [for (var i = 0; i < bytes; i++) r.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
+}
+
+/// A new random bearer token (256 bits, hex).
+String generateBearerToken() => _randomHex(32);
