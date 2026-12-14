@@ -821,9 +821,13 @@ class _Track {
 List<KoerperCheckDay> koerperCheckSeries(
   List<KoerperNight> nights, {
   KoerperCheckConfig config = const KoerperCheckConfig(),
+  Map<String, Set<KoerperSignal>> falseAlarms = const {},
 }) {
   final rows = _normalize(nights);
   final cfg = config;
+  // Feedback takes effect the following night. Only adjust the ordinary
+  // range, never the independent severe or cumulative thresholds.
+  final offsets = <KoerperSignal, double>{};
   final tracks = {for (final s in KoerperSignal.values) s: _Track()};
   final out = <KoerperCheckDay>[];
   final rawByDay = <int, KoerperLight>{};
@@ -834,6 +838,14 @@ List<KoerperCheckDay> koerperCheckSeries(
 
   for (var i = 0; i < rows.length; i++) {
     final (day, night) = rows[i];
+    if (i > 0) {
+      final previous = rows[i - 1].$2;
+      if (!previous.markedSick) {
+        for (final s in falseAlarms[previous.date] ?? const <KoerperSignal>{}) {
+          offsets[s] = math.min(0.3, (offsets[s] ?? 0) + 0.1);
+        }
+      }
+    }
     // Confounders first: a confounded night neither feeds the CUSUM nor
     // completes a red streak.
     final confounders = _confounders(rows, i, cfg);
@@ -899,7 +911,8 @@ List<KoerperCheckDay> koerperCheckSeries(
       }
       final scale = math.max(spread, floor);
       final z = koerperDirection(s) * (value - med) / scale;
-      final outside = z >= cfg.outsideZ;
+      final threshold = cfg.outsideZ + (offsets[s] ?? 0);
+      final outside = z >= threshold;
 
       // Gap handling: a long unscored stretch resets runs and the CUSUM.
       final last = track.lastScoredDay;
@@ -935,8 +948,8 @@ List<KoerperCheckDay> koerperCheckSeries(
         value: value,
         baselineMedian: med,
         scale: scale,
-        rangeLow: med - cfg.outsideZ * scale,
-        rangeHigh: med + cfg.outsideZ * scale,
+        rangeLow: med - threshold * scale,
+        rangeHigh: med + threshold * scale,
         z: z,
         outside: outside,
         baselineNights: hist.length,
@@ -1186,8 +1199,9 @@ KoerperCheckDay? koerperCheck(
 KoerperCheckHistory koerperCheckHistory(
   List<KoerperNight> nights, {
   KoerperCheckConfig config = const KoerperCheckConfig(),
+  Map<String, Set<KoerperSignal>> falseAlarms = const {},
 }) {
-  final days = koerperCheckSeries(nights, config: config);
+  final days = koerperCheckSeries(nights, config: config, falseAlarms: falseAlarms);
   final trends = <KoerperSignal, KoerperTrend>{};
   if (days.isEmpty) {
     for (final s in KoerperSignal.values) {

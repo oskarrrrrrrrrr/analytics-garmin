@@ -134,6 +134,21 @@ KoerperNight _noisy(int i, double Function() g) => KoerperNight(
     );
 
 void main() {
+  test('false alarms only widen the next nights for the named signal, capped', () {
+    const s = KoerperSignal.restingHr;
+    final rows = List.generate(48, (i) => _night(i));
+    final prior = koerperCheckSeries(rows);
+    final after = koerperCheckSeries(rows, falseAlarms: {
+      for (var i = 40; i < 47; i++) _date(i): {s},
+    });
+    expect(after[40].toJson(), prior[40].toJson());
+    double high(KoerperCheckDay d, KoerperSignal key) =>
+        d.signals.firstWhere((r) => r.signal == key).rangeHigh!;
+    expect(high(after[41], s) - high(prior[41], s), closeTo(_scale(s) * .1, 1e-8));
+    expect(high(after.last, s) - high(prior.last, s), closeTo(_scale(s) * .3, 1e-8));
+    expect(high(after.last, KoerperSignal.hrv), high(prior.last, KoerperSignal.hrv));
+  });
+
   group('baseline', () {
     test('uses 28 nights and skips the 2 most recent', () {
       final day = _last(_history(41));
