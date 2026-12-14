@@ -22,8 +22,13 @@
 // 2022 (TemPredict).
 //
 // HONESTY. The thresholds and the fusion rules are an internal rule set,
-// ESTIMATE with low confidence, until a validation step tunes them on labelled
-// sick days. That is why every threshold lives in [KoerperCheckConfig]. The
+// ESTIMATE with low confidence. Defaults follow the first validation pass on
+// the Stanford wearable data (heart-rate signal only; see
+// docs/KOERPER-CHECK-VALIDATION.md on the validation branch): outside at
+// z 2.5, red at z 3.5, CUSUM k 0.25 / h 5, ≈1.0 yellow false alarm per
+// person-month, and red always gated on two independent strong signals.
+// Product rule: only red may push a notification; yellow is passive. Every
+// threshold lives in [KoerperCheckConfig] for further tuning. The
 // output reports a STATE ("several signals are off in the illness
 // direction"), never a diagnosis. A night without enough history says
 // `learning`; a night without any measured core signal says `noData` — neither
@@ -273,12 +278,23 @@ class KoerperCheckConfig {
   /// Counting signals outside → yellow.
   final int yellowOutsideCount;
 
-  /// Counting signals outside → red.
+  /// HARD GATE for red: at least this many independent strong signals
+  /// (respiratory rate, resting HR, skin temp) must be outside the same night.
+  /// Resting HR alone — however far out — therefore never reaches red, and
+  /// neither does HR plus the HR-derived HRV. Validation on the Stanford
+  /// data showed no single signal gets below 0.5 false alarms per
+  /// person-month.
+  final int redStrongCount;
+
+  /// With the gate met, red also needs ONE of: this many counting signals
+  /// outside, ...
   final int redOutsideCount;
 
-  /// Strong signals outside on [redConsecutiveNights] consecutive nights → red.
-  final int redStrongCount;
+  /// ... the gate met on this many consecutive calendar nights, ...
   final int redConsecutiveNights;
+
+  /// ... or [redStrongCount] strong signals at or above this z tonight.
+  final double redZ;
 
   /// One-sided CUSUM slack (z units).
   final double cusumK;
@@ -288,6 +304,10 @@ class KoerperCheckConfig {
 
   /// Consecutive scored nights with z > [cusumK] required for a slow rise.
   final int cusumMinNights;
+
+  /// Largest z one night may add to the CUSUM, so a single spike cannot
+  /// stand in for a slow rise.
+  final double cusumZCap;
 
   /// Signals watched by the CUSUM.
   final Set<KoerperSignal> cusumSignals;
@@ -328,19 +348,21 @@ class KoerperCheckConfig {
       KoerperSignal.sleepStress: 2.0,
     },
     this.hrvMinScaleFraction = 0.05,
-    this.outsideZ = 2.0,
-    this.strongSingleZ = 2.5,
+    this.outsideZ = 2.5,
+    this.strongSingleZ = 3.0,
     this.singleSignalYellow = const {
       KoerperSignal.respRate,
       KoerperSignal.skinTemp,
     },
     this.yellowOutsideCount = 2,
-    this.redOutsideCount = 3,
     this.redStrongCount = 2,
+    this.redOutsideCount = 3,
     this.redConsecutiveNights = 2,
-    this.cusumK = 0.5,
-    this.cusumH = 4.0,
+    this.redZ = 3.5,
+    this.cusumK = 0.25,
+    this.cusumH = 5.0,
     this.cusumMinNights = 3,
+    this.cusumZCap = 3.0,
     this.cusumSignals = const {
       KoerperSignal.respRate,
       KoerperSignal.restingHr,
@@ -776,7 +798,8 @@ List<KoerperCheckDay> koerperCheckSeries(
       }
       double? cusum;
       if (cfg.cusumSignals.contains(s)) {
-        track.cusum = math.max(0, track.cusum + z - cfg.cusumK);
+        track.cusum =
+            math.max(0, track.cusum + math.min(z, cfg.cusumZCap) - cfg.cusumK);
         track.risingRun = z > cfg.cusumK ? track.risingRun + 1 : 0;
         cusum = track.cusum;
       }
@@ -839,11 +862,15 @@ List<KoerperCheckDay> koerperCheckSeries(
     } else if (evaluated.isEmpty) {
       raw = KoerperLight.noData;
     } else {
-      // Red: two strong signals outside on N consecutive calendar nights.
-      var strongStreak = strongOutside >= cfg.redStrongCount;
+      // Red gate: at least two independent strong signals outside tonight.
+      final redGate = strongOutside >= cfg.redStrongCount;
+      var strongStreak = redGate;
       for (var k = 1; strongStreak && k < cfg.redConsecutiveNights; k++) {
         strongStreak = (strongOutsideByDay[day - k] ?? 0) >= cfg.redStrongCount;
       }
+      final strongAtRedZ = countedOutside
+          .where((r) => r.role == KoerperRole.strong && r.z! >= cfg.redZ)
+          .length;
       final slowRise = [
         for (final r in evaluated)
           if (r.cusum != null &&
@@ -858,7 +885,10 @@ List<KoerperCheckDay> koerperCheckSeries(
             r,
       ];
 
-      if (countedOutside.length >= cfg.redOutsideCount || strongStreak) {
+      if (redGate &&
+          (countedOutside.length >= cfg.redOutsideCount ||
+              strongStreak ||
+              strongAtRedZ >= cfg.redStrongCount)) {
         raw = KoerperLight.red;
       } else if (countedOutside.length >= cfg.yellowOutsideCount ||
           slowRise.isNotEmpty ||
