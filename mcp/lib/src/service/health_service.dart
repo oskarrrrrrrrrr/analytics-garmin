@@ -312,7 +312,12 @@ class HealthService {
     await ensureEvaluated();
     final date = _latestDate();
     if (date == null) {
-      return {'error': 'No data cached yet.', 'hint': 'Call sync_now or import a GDPR export.', ...status()};
+      return compact({
+        'error': 'No data cached yet.',
+        'hint': 'Call sync_now or import a GDPR export.',
+        'sync': syncNote,
+        ...status(),
+      });
     }
     final rec = store.day(date);
     final ev = store.evaluation(date);
