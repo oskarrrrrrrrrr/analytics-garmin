@@ -10,3 +10,11 @@ node_modules/
 # Local dev override redirecting sibling packages to in-tree checkouts.
 # Never committed — pubspec.yaml pins real SHAs so CI and fresh clones work.
 pubspec_overrides.yaml
+
+# Illness-validation research data (Stanford COVID-19 wearables, Welltory).
+# Lives under ~/data/illness-validation/ only — never commit raw or derived
+# participant data. Safety net in case someone copies it into the tree.
+/data/
+**/illness-validation-data/
+*.illness.csv
+tool/illness_validation/out/
