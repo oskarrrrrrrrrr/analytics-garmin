@@ -13,3 +13,4 @@ export 'src/garmin/daily_live.dart';
 export 'src/garmin/pipeline.dart';
 export 'src/garmin/coach_export.dart';
 export 'src/garmin/gdpr_parser.dart';
+export 'src/garmin/koerper_check.dart';
