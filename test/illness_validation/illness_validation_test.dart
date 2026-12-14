@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
+import '../../tool/illness_validation/src/engine_api.dart';
+import '../../tool/illness_validation/src/engine_detector.dart';
 import '../../tool/illness_validation/src/metrics.dart';
 import '../../tool/illness_validation/src/model.dart';
 import '../../tool/illness_validation/src/reference_detector.dart';
@@ -208,6 +210,40 @@ void main() {
           [sick(1100)], _FixedDetector({...run, 1099}),
           fresh: true, permutations: 20, bootstrap: 20);
       expect(fresh2.leadDays, [1]);
+    });
+  });
+
+  group('engine adapter mapping', () {
+    test('NightlyFeatures → KoerperNight', () {
+      final k = toEngineNight(NightlyFeatures(
+          day: parseIsoDay('2024-03-05'),
+          restingHr: 55,
+          respiratoryRate: 14.5,
+          skinTempDelta: 0.3,
+          hrv: 48,
+          spo2: 96,
+          sick: true));
+      expect(k.date, '2024-03-05');
+      expect([k.restingHr, k.respRate, k.skinTempDev, k.hrvMs, k.spo2],
+          [55, 14.5, 0.3, 48, 96]);
+      expect(k.markedSick, isTrue);
+    });
+
+    test('KoerperLight → NightVerdict', () {
+      NightVerdict v(KoerperLight? l) => fromEngineDay(
+          7, l == null ? null : KoerperCheckDay(date: 'x', light: l));
+      expect(v(KoerperLight.learning).baselineReady, isFalse);
+      expect(v(KoerperLight.noData).baselineReady, isFalse);
+      expect(v(null).baselineReady, isFalse);
+      expect(v(KoerperLight.green).level, AlertLevel.green);
+      expect(v(KoerperLight.yellow).level, AlertLevel.yellow);
+      expect(v(KoerperLight.red).level, AlertLevel.red);
+      expect(v(KoerperLight.red).baselineReady, isTrue);
+    });
+
+    test('stub engine fails loudly until the real engine is merged', () {
+      expect(() => const EngineDetector().evaluate(_flat(3, 60)),
+          throwsUnsupportedError);
     });
   });
 

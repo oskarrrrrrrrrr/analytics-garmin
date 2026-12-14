@@ -88,6 +88,40 @@ something unrelated, such as exposure stress, travel or the start of a
 pre-symptomatic rise. Treat +7 as "alerted at or before day −7", not as a
 measured lead.
 
+### Chance baseline and cleaned lead time
+
+The question here is how often an alert would land in a random 11-day window
+anyway. For every evaluable episode, the harness draws 1,000 random windows
+[a − 7, a + 3] on the **same participant**. Each window lies entirely outside
+every illness window [onset − 7, onset + 21] and has at least one scored night
+(fixed seed 42, `chanceBaseline` in `src/metrics.dart`). From these:
+- c_e is the share of random windows that contain an alert;
+- **lift** is the mean of (hit_e − c_e), with a 95 % percentile bootstrap CI over episodes (2,000 resamples);
+- p is the permutation p-value of the observed hit rate against the per-permutation chance rates.
+
+There are 40 episodes, because one had no clean window on its participant.
+
+The **fresh run** metric counts an alert only if its run *starts* inside the
+window, i.e. the night before was not alerting. This removes alerts that were
+already running when the window opened, which is where the +7 pile-up comes
+from.
+
+| Detector (reference RHR) | Alert at | Lead metric | Hit rate | Chance | **Lift [95 % CI]** | p | Median lead | Lead ≥ 1 day |
+|---|---|---|---|---|---|---|---|---|
+| default z 2.0 / k 0.5 / h 5 | yellow | any alert | 83 % | 59 % | +24 pp [9, 39] | 0.001 | 7.0 | 70 % |
+| default | yellow | fresh run | 60 % | 47 % | +13 pp [−4, 30] | 0.041 | 2.5 | 40 % |
+| default | red | any alert | 65 % | 34 % | +31 pp [12, 49] | 0.001 | 3.5 | 40 % |
+| default | red | fresh run | 50 % | 25 % | +25 pp [7, 42] | 0.001 | 0.0 | 20 % |
+| **recommended z 2.5 / k 0.25 / h 5** | yellow | any alert | 83 % | 58 % | +25 pp [9, 40] | 0.001 | 7.0 | 78 % |
+| recommended | yellow | fresh run | 48 % | 40 % | +7 pp [−10, 26] | 0.188 | 3.0 | 35 % |
+| **recommended** | **red** | **any alert** | **78 %** | **38 %** | **+40 pp [23, 56]** | 0.001 | 7.0 | 55 % |
+| **recommended** | **red** | **fresh run** | **50 %** | **24 %** | **+26 pp [8, 43]** | 0.001 | **0.0** | **23 %** |
+
+What this means:
+- **The detector beats chance.** At the recommended red level, lift is +40 pp (CI 23–56) counting any alert and +26 pp (CI 8–43) counting fresh runs only. But about half of the raw hit rate is chance: an alert lands in a random window 38 % of the time.
+- **The median lead of 7 days is mostly censoring.** With fresh runs only, the median lead at red falls from 7.0 to **0.0 days**, and lead ≥ 1 day falls from 55 % to **23 %** of evaluable episodes. In other words, 11 of the 31 red hits (31 → 20 hits of 40 episodes) came only from alert runs that had started before day −7. The honest lead claim for heart rate alone is "same day as symptoms, with at least 1 day of warning in about a quarter of cases".
+- **Yellow fresh runs are barely above chance** (+7 pp, CI crosses 0). Yellow is too noisy to notify on, which supports the red-only recommendation.
+
 ### Threshold sweep (excerpt)
 
 The full table is in the CLI output (`run --sweep`), and each row is one
@@ -144,16 +178,17 @@ For the heart-rate signal, based on the Stanford sweep:
 | CUSUM h | **5** (yellow at h/2 = 2.5) | h 3 adds false alarms and h 8 loses hits. |
 | Notify at | **red only**, yellow shown passively in the app | Yellow-level notifications run about 1.5–1.8 false alarms per person-month. |
 
-Expected performance with HR alone: hit rate about 76 %, lead time ≥ 1 day in
-about 54 % of evaluable onsets (median 7 d, censored), and about 1.0 false
-alarm per person-month. That means **we hit the lead-time target, but the
-false-alarm target is missed by about 2×.** Reaching ≤ 0.5 per person-month
+Expected performance with HR alone: hit rate about 76–78 % against 38 % chance
+(lift +40 pp, CI 23–56), about 1.0 false alarm per person-month. Counting only
+alert runs that start inside the window, the hit rate is 50 % against 24 %
+chance (lift +26 pp, CI 8–43), with a median lead of 0 days and ≥ 1 day of lead
+in 23 % of episodes. So the lead-time target ("≥ 1 day in a relevant share") is
+only **partly met** once censoring is removed, and **the false-alarm target is
+missed by about 2×.** Reaching ≤ 0.5 per person-month
 very likely needs the multi-signal engine: red only when two or more signals
 agree (RHR together with respiratory rate or skin temperature, as in
-Mishra/Alavi and in the WHOOP/Oura literature). The hit rates also need a
-chance baseline. At about 1 alert run per month lasting several days, a random
-11-day window catches an alert fairly often. Add a pseudo-onset analysis on
-healthy participants before quoting these numbers externally.
+Mishra/Alavi and in the WHOOP/Oura literature). Always quote hit rates together with
+the chance baseline above.
 
 ## Limitations
 
@@ -167,33 +202,50 @@ healthy participants before quoting these numbers externally.
 
 ## Plugging in the real engine
 
-Once `ps/koerper-check-engine` is merged, the harness needs one adapter that
-implements `IllnessDetector` from `tool/illness_validation/src/model.dart`:
+The adapter already exists: `tool/illness_validation/src/engine_detector.dart`
+(`EngineDetector implements IllnessDetector`). On this branch it compiles
+against `src/engine_api.dart`, a stub that mirrors exactly the engine API
+subset it uses (`KoerperNight`, `KoerperLight`, `KoerperCheckDay`,
+`KoerperCheckConfig`, `koerperCheckSeries`). The stub's `koerperCheckSeries`
+throws.
+
+**Patch after merging `ps/koerper-check-engine`.** In `engine_detector.dart`,
+replace
 
 ```dart
-import 'package:openstrap_analytics/garmin.dart'; // exports koerper_check.dart
-
-class EngineDetector implements IllnessDetector {
-  @override
-  String get name => 'koerper-check engine';
-
-  @override
-  List<NightVerdict> evaluate(List<NightlyFeatures> nights) {
-    // 1. Map each NightlyFeatures to the engine's per-night input
-    //    (restingHr, respiratoryRate, skinTempDelta, hrv, spo2, sick).
-    // 2. Run the engine over the series, causally night by night.
-    // 3. Map its green/yellow/red plus "baseline not ready" back to
-    //    NightVerdict(day, level, baselineReady).
-  }
-}
+import 'engine_api.dart';
 ```
 
-Then register it in `illness_validation.dart` (for example behind a
-`--detector engine` flag) next to `ReferenceHrDetector`. Add a test that runs
-both detectors on `syntheticCohort()`: with only `restingHr` filled, the engine
-should land close to the reference detector. All metrics, the sweep and the
-synthetic cohort stay as they are. The harness checks that a detector returns
-exactly one verdict per night.
+with
+
+```dart
+import 'package:openstrap_analytics/garmin.dart'
+    show KoerperCheckConfig, KoerperCheckDay, KoerperLight, KoerperNight,
+        koerperCheckSeries;
+```
+
+then delete `src/engine_api.dart`. Then register `EngineDetector` in
+`illness_validation.dart`, for example behind `--detector engine`.
+
+**Mapping:**
+- `NightlyFeatures` maps to `KoerperNight`: the date, the five signals and `markedSick`.
+- The engine's damped `light` maps back to verdicts: `learning` and `noData` become "not scored", and green, yellow and red keep their level.
+
+**Verified against the real engine** (commit 66e5af8, file copied into a
+scratch checkout, not committed). The adapter compiles with the patched
+import. On the Stanford heart-rate data:
+
+| Engine config | Alert at | Evaluable | Hit rate | Chance | Lift [95 % CI] | Fresh-run hit / lift | Fresh median lead, ≥ 1 day | FA / person-month (healthy) |
+|---|---|---|---|---|---|---|---|---|
+| default (`minReadySignals` 2) | any | 0 | — | — | — | — | — | — (always `learning`: HR is the only signal) |
+| `minReadySignals: 1` | yellow | 41 | 54 % | 24 % | +31 pp [13, 47] | 53 % / +33 pp [17, 48] | 0.0 d, 23 % | **1.00** |
+| `minReadySignals: 1` | red | 41 | 0 % | 0 % | 0 | 0 | — | 0.00 (red needs two strong signals, by design) |
+
+This lines up with the reference detector: on HR alone the engine's yellow
+performs like the reference red, at about 1 false alarm per person-month. The
+engine's two-strong-signal red gate cannot be validated on this dataset. That
+needs data with respiratory rate or skin temperature, i.e. Garmin, Oura or
+WHOOP nights with illness labels.
 
 ## Reproduce
 
