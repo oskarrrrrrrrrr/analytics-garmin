@@ -10,7 +10,11 @@ void main() {
     final fixture = jsonDecode(File('test/fixtures/output_changes.json').readAsStringSync()) as Map<String, dynamic>;
     final actual = reproduce(fixture);
     for (final key in ['spectral']) {
-      expect(actual[key], fixture['new'][key], reason: key);
+      final expected = fixture['new'][key] as num;
+      // Same Darwin libm rounding bound as the batch parity corpus.
+      expect(actual[key], Platform.isMacOS
+          ? closeTo(expected, expected.abs() * 1e-15)
+          : expected, reason: key);
     }
   });
 }
