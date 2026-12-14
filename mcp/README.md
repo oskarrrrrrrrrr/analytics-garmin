@@ -28,7 +28,7 @@ Körper-Check). It is written in Dart on the official
 | `get_sleep(days=7)` | Sleep per night: duration, bed and wake time, stages, efficiency, need, debt, Garmin score. |
 | `get_workouts(days=14)` | Workouts: sport, start, duration, distance, HR, TRIMP, HR zones. |
 | `get_day(date)` | Everything for one calendar day. |
-| `sync_now(days?, force?)` | Pulls fresh data from Garmin Connect into the cache and re-evaluates. |
+| `sync_now(days?, force?)` | Pulls fresh data from Garmin Connect into the cache and re-evaluates. At most every 30 min, or every 10 min with `force` (hard floor); forced syncs over MCP fetch at most 14 days. |
 | `coach_context(days=14, include_series=false)` | Coaching snapshot in the OpenStrap Coach export format (`exportGarminHistoryForCoach`), pivoted by date. |
 | `get_status` | Days cached, date range, last sync and its errors, login state. |
 
@@ -57,9 +57,15 @@ out at the first refresh.
 
 ```sh
 health_mcp login                      # e-mail, password (not echoed), 2FA code if asked
-health_mcp import-tokens tokens.json  # or: ... import-tokens - < tokens.json
+health_mcp import-tokens ~/Downloads/tokens.json   # or: ... import-tokens - < FILE
 health_mcp import-gdpr ~/Downloads/garmin-export.zip   # offline, no login needed
 ```
+
+Keep token files and exports **outside the repo checkout** (`~/Downloads`, a
+temp dir) and delete them after the import; the server keeps its own copy in
+`~/.config/health-mcp/`. `.gitignore` catches the usual names
+(`tokens.json`, `garmin_tokens*.json`, `http_bearer_token`, `.env`, ZIPs under
+`mcp/`), but only as a safety net.
 
 `import-tokens` expects `{"di_token": "...", "di_refresh_token": "...",
 "di_client_id": "..."}`, the same shape the iOS app imports. It checks the
@@ -121,13 +127,23 @@ health_mcp http-token          # creates ~/.config/health-mcp/http_bearer_token 
 health_mcp serve --http        # 127.0.0.1:8765, POST /mcp, GET /healthz
 ```
 
-- The server refuses to start without a token of at least 32 characters.
-  `--no-auth` is allowed only on a loopback address.
+- The server refuses to start without a random token of at least 128 bits
+  (32+ hex or 22+ base64url characters from a generator; passphrases are
+  refused, also in `HEALTH_MCP_HTTP_TOKEN`). `--no-auth` is allowed only on a
+  loopback address.
+
+  > **Warning:** `--no-auth` is for a quick local test only. Never run it behind
+  > Caddy or any other reverse proxy, tunnel or port forward. The proxy connects
+  > from loopback, so the server would answer anyone who reaches the proxy, with
+  > no token.
+- `--allow-host NAME` restricts the `Host` header (set the public name behind
+  a proxy). Bodies are capped at 1 MiB and must arrive within 30 s.
 - Browser `Origin`s are rejected unless you allow them with `--allow-origin`.
 - One session per `initialize` (`Mcp-Session-Id`, at most 16 sessions,
   closed after an hour idle). `DELETE /mcp` ends a session.
-- After 20 wrong tokens in 10 minutes from one address, further wrong tokens
-  get `429`. The right token always passes.
+- Failed-auth throttle (noise filter only; the token's entropy is what
+  protects): after 20 wrong tokens in 10 minutes from one address, further
+  wrong tokens get `429`. The right token always passes.
 - The subset implemented: POST returns JSON, notifications get `202`, and
   `GET /mcp` is `405` because the server never initiates a stream.
 

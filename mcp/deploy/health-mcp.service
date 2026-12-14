@@ -30,7 +30,9 @@ User=health-mcp
 Group=health-mcp
 
 # Default port in the code is 8765. Loopback only: Caddy terminates TLS.
-ExecStart=/opt/health-mcp/health_mcp serve --http --host 127.0.0.1 --port 8765
+# --allow-host: the public name Caddy serves (same as in the Caddyfile).
+# Never add --no-auth here: behind a proxy it would serve anyone, token-less.
+ExecStart=/opt/health-mcp/health_mcp serve --http --host 127.0.0.1 --port 8765 --allow-host health.example.com
 
 # State lives under systemd-managed directories:
 #   /etc/health-mcp      garmin_tokens.json, http_bearer_token, profile.json

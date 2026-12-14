@@ -17,6 +17,10 @@
 # exports or caches can leak into the build context.
 
 ############################ build stage ############################
+# Pin both base images by digest before a real deployment, e.g.
+#   FROM dart:stable@sha256:<digest> AS build
+# (`docker buildx imagetools inspect dart:stable` prints the current digest),
+# and bump the digests deliberately. Tags alone can change under you.
 FROM dart:stable AS build
 
 WORKDIR /src
@@ -82,4 +86,7 @@ ENTRYPOINT ["/usr/local/bin/health_mcp"]
 #     -v health-mcp-config:/config -v health-mcp-data:/data \
 #     health-mcp
 # Caddy on the host then proxies https://HOST/mcp -> 127.0.0.1:8765.
+# Add "--allow-host", "health.example.com" (the Caddy hostname). Never add
+# "--no-auth": the server refuses it on 0.0.0.0 anyway, and behind a proxy it
+# would serve anyone without a token.
 CMD ["serve", "--http", "--host", "0.0.0.0", "--port", "8765"]

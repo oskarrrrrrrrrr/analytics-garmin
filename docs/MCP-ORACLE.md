@@ -56,33 +56,48 @@ Transport facts (from `mcp/lib/src/server/http_transport.dart`):
 - Sessions use `Mcp-Session-Id`. At most 16 at once (the oldest is evicted).
   Sessions idle for more than 1 h are reaped.
 - `GET /healthz` returns `ok`. It needs no auth and carries no data.
-- Every `/mcp` call needs `Authorization: Bearer <token>`. The token must be at
-  least 32 characters, and the comparison is constant-time. The server refuses
-  to start without a token unless you pass `--no-auth` on a loopback address.
+- Every `/mcp` call needs `Authorization: Bearer <token>`, compared in
+  constant time. The token must come from a generator and carry at least 128
+  bits: 32+ hex or 22+ base64url characters (`health_mcp http-token` makes 256
+  bits). Passphrases are refused at start-up. The server refuses to start
+  without a token unless you pass `--no-auth` on a loopback address.
+
+  > **Warning:** `--no-auth` is for a quick local test only. Never run it behind
+  > Caddy or any other reverse proxy, tunnel or port forward. The proxy connects
+  > from loopback, so the server would answer anyone who reaches the proxy, with
+  > no token.
+- `--allow-host NAME` (repeatable) restricts the `Host` header of `/mcp` calls;
+  set it to the public hostname behind Caddy. Others get `421`.
 - Requests with an `Origin` header are rejected unless the origin is listed
   with `--allow-origin`. This is the DNS-rebinding guard. CLI clients send no
   Origin.
-- Brute-force brake: after 20 failed auth attempts in 10 min from one source
-  address, further wrong tokens get `429` instead of `401`. The correct token is
-  always accepted, so a flood of bad tokens cannot lock the real client out.
-- The request body is capped at 1 MiB. The default bind is `127.0.0.1:8765`.
+- Failed-auth throttle (a noise filter, not the security boundary; the token's
+  entropy is): after 20 failed auth attempts in 10 min from one source address,
+  further wrong tokens get `429` instead of `401`. The correct token is always
+  accepted, so a flood of bad tokens cannot lock the real client out.
+- The request body is capped at 1 MiB (`413`) and must arrive within 30 s
+  (`408`). The default bind is `127.0.0.1:8765`.
 
 CLI reference (from `mcp/bin/health_mcp.dart`):
 
 ```
-health_mcp serve [--http --host H --port P --allow-origin O --no-auth]   # default port 8765
+health_mcp serve [--http --host H --port P --allow-origin O --allow-host NAME --no-auth]   # default port 8765
 health_mcp import-tokens FILE|-  [--no-verify]
 health_mcp login | import-gdpr ZIP [--overwrite] | sync [--days N] | status
 health_mcp call TOOL [JSON] | http-token [--rotate]
 env: HEALTH_MCP_CONFIG_DIR, HEALTH_MCP_DATA_DIR,
      HEALTH_MCP_AUTO_SYNC_MINUTES (default 60, <=0 disables),
-     HEALTH_MCP_HTTP_TOKEN (overrides the token file)
+     HEALTH_MCP_HTTP_TOKEN (overrides the token file; same entropy rule)
 ```
 
 Tools: `get_today`, `get_day`, `get_sleep`, `get_workouts`, `get_trend`,
 `get_koerper_check`, `coach_context` and `get_status` are read-only.
 `sync_now` is the only tool that changes anything: it pulls data from Garmin
-into the cache. No tool writes to the Garmin account.
+into the cache. No tool writes to the Garmin account. Syncs are rate-limited
+so a chatty client cannot hammer Garmin: at most one attempt every 30 min, or
+every 10 min with `force` (a hard floor, failed attempts count too); a forced
+sync over MCP fetches at most 14 days; requests are spaced 250 ms apart; and a
+`Retry-After` above 10 s aborts the sync instead of retrying.
 
 ---
 
@@ -149,7 +164,8 @@ Hostnames, IPs and tokens below are placeholders.
      Install it to `/opt/health-mcp/health_mcp` and use `mcp/deploy/health-mcp.service`.
 5. **Give the server its own Garmin token set** (see §4: do not share it with
    another device). Pipe it over SSH stdin, so it never lands in a file, in
-   `scp` temp files or in shell history:
+   `scp` temp files or in shell history. Keep the local token file outside any
+   git checkout (e.g. in `~/Downloads` or a temp dir), never inside this repo:
    ```sh
    # Docker (volumes as in the Dockerfile comment)
    ssh vm 'docker run --rm -i -v health-mcp-config:/config -v health-mcp-data:/data \
@@ -205,7 +221,7 @@ the EU.
 
 | Threat | Mitigation |
 | --- | --- |
-| Internet scanner finds `/mcp` | Bearer token (256 bit) and the brute-force brake. Only `/mcp` and `/healthz` are routed. Port 8765 is never public. |
+| Internet scanner finds `/mcp` | Bearer token (256 bit; weak tokens are refused at start-up). The failed-auth throttle only cuts noise. Only `/mcp` and `/healthz` are routed. Port 8765 is never public. |
 | Token leaks from the client machine or config | Rotate with `http-token --rotate` and restart. Keep the token out of shell history and dotfiles in git. |
 | Browser-based attack (malicious page, DNS rebinding) | Requests with an Origin header are rejected unless allow-listed. Do not add `--allow-origin` unless you need it. |
 | VM compromise (unpatched OS, weak SSH) | SSH keys only, unattended-upgrades, minimal open ports, non-root service with systemd/Docker isolation. |
@@ -214,16 +230,20 @@ the EU.
 | Prompt injection via tool output | All tools are read-only except `sync_now`, which only pulls from Garmin. No tool can write to Garmin or the file system on request. |
 
 **Bearer token handling.**
+- Never put token files (`garmin_tokens.json`, `http_bearer_token`, `.env`)
+  inside a git checkout; `.gitignore` catches the usual names, but only as a
+  safety net.
 - Use the file (`http_bearer_token`, 0600) rather than `HEALTH_MCP_HTTP_TOKEN`.
+  If you do use the variable, it must meet the same 128-bit rule.
   Environment variables show up in `docker inspect`, in `/proc/<pid>/environ`
   for root, and in world-readable unit files.
 - `health_mcp http-token` prints the token every time you run it. Run it in a
   private terminal.
 - To rotate: `http-token --rotate`, then restart the service or container (the
   token is read once at startup), then update the client.
-- **Brake behind a proxy.** Behind Caddy, every request comes from the same
+- **Throttle behind a proxy.** Behind Caddy, every request comes from the same
   address (`127.0.0.1`, or the Docker bridge gateway), so the
-  20-failures-per-10-min brake is effectively global. That is harmless: it only
+  20-failures-per-10-min throttle is effectively global. That is harmless: it only
   turns further wrong tokens into `429`, and the correct token still passes, so
   strangers cannot lock the real client out. Guessing a 256-bit token is not
   feasible either way. (The server does not read `X-Forwarded-For`, which is
