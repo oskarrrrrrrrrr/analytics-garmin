@@ -43,14 +43,25 @@ void ensurePrivateDir(Directory dir) {
 /// Write [contents] to [file] atomically (temp file + rename) and leave it
 /// readable by the owner only. The temp file is chmod'ed before any secret is
 /// written into it, so there is no window where the secret is world-readable.
-void writePrivateFile(File file, String contents) {
+///
+/// Throws a [FileSystemException] (and writes nothing) when the mode cannot be
+/// set to 0600, rather than leaving a secret readable by others. [setMode] is
+/// for tests.
+void writePrivateFile(File file, String contents,
+    {void Function(String mode, String path) setMode = chmod}) {
   ensurePrivateDir(file.parent);
   final tmp = File('${file.path}.tmp-$pid');
   tmp.writeAsStringSync('');
-  chmod('600', tmp.path);
+  setMode('600', tmp.path);
+  if (!Platform.isWindows && modeOf(tmp.path) != '600') {
+    final mode = modeOf(tmp.path);
+    tmp.deleteSync();
+    throw FileSystemException(
+        'Could not restrict the file to its owner (mode $mode, need 600); '
+        'nothing was written', file.path);
+  }
   tmp.writeAsStringSync(contents, flush: true);
   tmp.renameSync(file.path);
-  chmod('600', file.path);
 }
 
 /// Write [json] atomically (not secret: default permissions inside a 0700 dir).
