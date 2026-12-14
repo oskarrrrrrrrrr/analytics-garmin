@@ -368,7 +368,7 @@ String fmt(double v, [int digits = 2]) =>
 String pct(double v) => v.isNaN ? 'n/a' : '${(v * 100).toStringAsFixed(0)} %';
 
 String ci((double, double) c) =>
-    c.$1.isNaN ? 'n/a' : '[${(c.$1 * 100).toStringAsFixed(0)}, '
+    c.$1.isNaN ? 'n/a' : '[${(math.max(0.0, c.$1) * 100).toStringAsFixed(0)}, '
         '${(c.$2 * 100).toStringAsFixed(0)}]';
 
 // ---------------------------------------------------------------------------

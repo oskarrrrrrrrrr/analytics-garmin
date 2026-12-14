@@ -52,8 +52,11 @@ class ReferenceParams {
       'h=${cusumH.toStringAsFixed(0)}';
 }
 
-/// Thresholds recommended by the Stanford sweep (docs/KOERPER-CHECK-VALIDATION.md).
-const recommendedParams = ReferenceParams(zYellow: 2.5, cusumK: 0.25, cusumH: 5);
+/// Thresholds picked by the documented selection rule (max hit rate with
+/// pooled false alarms ≤ 1 per person-month, alert at red) on the Stanford
+/// grid. In-sample choice; the same rule was stable in 116 of 117
+/// leave-one-participant-out folds (docs/KOERPER-CHECK-VALIDATION.md).
+const recommendedParams = ReferenceParams(zYellow: 2.5, cusumK: 0.25, cusumH: 3);
 
 double median(List<double> xs) {
   final s = [...xs]..sort();
