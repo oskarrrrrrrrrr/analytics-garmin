@@ -140,6 +140,11 @@ const Map<String, _TempCal> _tempCal = {
   'ultrahuman': _TempCal('centi_c', null, 150.0, provisional: true),
   'colmi': _TempCal('centi_c', null, 150.0, provisional: true),
   'oura': _TempCal('centi_c', null, 150.0, provisional: true),
+  // Garmin watches with Elevate Gen 5 skin-temp sensing (Fenix 7 Pro/8,
+  // Epix Pro, Forerunner 965/265, Venu 3, etc.) report nocturnal wrist skin
+  // temperature in °C (ingested as centi-°C) without a co-sampled 1 Hz
+  // accelerometer stream. PROVISIONAL until calibrated on real Garmin nights.
+  'garmin': _TempCal('centi_c', null, 150.0, provisional: true),
 };
 
 /// A nightly skin-temp mean that knows how much of the night it is made of.

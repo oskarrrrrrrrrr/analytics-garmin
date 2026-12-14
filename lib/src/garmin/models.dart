@@ -1,0 +1,665 @@
+// Pure-Dart Garmin data models and JSON parsers.
+//
+// Zero runtime dependencies, deterministic, no I/O. Designed to accept data
+// from any Garmin ingestion route without coupling analytics to transport:
+//   - Garmin Connect API (daily summaries, 2-min HR, 5-min overnight HRV,
+//     sleep stage epochs, respiration, skin temp, FIT activity streams)
+//   - Intervals.icu official Garmin bridge API (wellness + activities + streams)
+//   - Garmin GDPR bulk export / Gadgetbridge local FIT extraction
+//
+// HONESTY: missing fields stay null. Nothing is defaulted or fabricated.
+
+import '../onehz/types.dart' show RrSeries, Sex;
+import '../onehz/workout/calories.dart' show WorkoutUserProfile;
+
+/// Canonical `deviceFamily` stamp for Garmin watch data ingested into
+/// `openstrap_analytics`.
+const String kGarminDeviceFamily = 'garmin';
+
+/// One timestamped scalar reading from a Garmin stream (HR, 5-min HRV,
+/// respiration, skin temp, etc.).
+class GarminTimedValue {
+  /// Unix timestamp in milliseconds (UTC or consistent local epoch).
+  final int tsMs;
+
+  /// Measured value in its native unit (bpm, ms, breaths/min, °C, ...).
+  final double value;
+
+  const GarminTimedValue(this.tsMs, this.value);
+
+  Map<String, dynamic> toJson() => {'ts_ms': tsMs, 'value': value};
+}
+
+/// One scored sleep stage span from Garmin (`wake`, `light`, `deep`, `rem`).
+class GarminSleepStage {
+  final int startMs;
+  final int endMs;
+
+  /// Canonical OpenStrap stage label: `'wake' | 'light' | 'deep' | 'rem'`.
+  final String stage;
+
+  const GarminSleepStage({
+    required this.startMs,
+    required this.endMs,
+    required this.stage,
+  });
+
+  /// Map Garmin Connect's numeric `activityLevel` (`0=deep, 1=light, 2=rem,
+  /// 3=awake`) or string label to OpenStrap's canonical stage name, or null if
+  /// unmeasurable/unknown.
+  static String? normalizeStage(Object? raw) {
+    if (raw == null) return null;
+    if (raw is num) {
+      return switch (raw.toInt()) {
+        0 => 'deep',
+        1 => 'light',
+        2 => 'rem',
+        3 => 'wake',
+        _ => null,
+      };
+    }
+    final s = raw.toString().trim().toLowerCase();
+    return switch (s) {
+      '0' || 'deep' || 'deepsleep' || 'deep_sleep' => 'deep',
+      '1' || 'light' || 'lightsleep' || 'light_sleep' => 'light',
+      '2' || 'rem' || 'remsleep' || 'rem_sleep' => 'rem',
+      '3' || 'wake' || 'awake' => 'wake',
+      _ => null,
+    };
+  }
+
+  Map<String, dynamic> toJson() => {
+        'start_ms': startMs,
+        'end_ms': endMs,
+        'stage': stage,
+      };
+}
+
+/// One sleep session as reported by Garmin (main nocturnal sleep or nap).
+class GarminSleepInput {
+  final int? startMs;
+  final int? endMs;
+
+  /// Scored stage spans, if available (Garmin Connect `sleepLevels`).
+  final List<GarminSleepStage> stages;
+
+  /// Optional precomputed total sleep duration in seconds (used only when
+  /// [stages] is empty, e.g. from Intervals.icu wellness `sleepSecs`).
+  final int? totalSleepSec;
+
+  /// Optional precomputed stage durations in seconds (used when per-span
+  /// [stages] are unavailable).
+  final int? deepSec;
+  final int? lightSec;
+  final int? remSec;
+  final int? awakeSec;
+
+  /// Local UTC offset in minutes for circular midsleep / chronotype / SRI
+  /// calculations (e.g. +60 for CET, +120 for CEST). Defaults to 0 (UTC) when
+  /// timestamps are already local-wall-clock or offset is unknown.
+  final int utcOffsetMinutes;
+
+  /// Whether this night was an unconstrained / free night (no alarm / weekend)
+  /// for `sleepDebt`, `socialJetlag`, and `chronotype`. Null lets the pipeline
+  /// infer free days from weekend dates (Sat/Sun) only when explicitly enabled.
+  final bool? isFreeNight;
+
+  const GarminSleepInput({
+    this.startMs,
+    this.endMs,
+    this.stages = const [],
+    this.totalSleepSec,
+    this.deepSec,
+    this.lightSec,
+    this.remSec,
+    this.awakeSec,
+    this.utcOffsetMinutes = 0,
+    this.isFreeNight,
+  });
+
+  /// Total sleep time in seconds from [stages] when present, else from
+  /// [totalSleepSec] or the sum of stage durations. Null when absent.
+  int? get effectiveSleepSec {
+    if (stages.isNotEmpty) {
+      var sumMs = 0;
+      for (final s in stages) {
+        if (s.stage == 'light' || s.stage == 'deep' || s.stage == 'rem') {
+          final d = s.endMs - s.startMs;
+          if (d > 0) sumMs += d;
+        }
+      }
+      return sumMs > 0 ? (sumMs / 1000.0).round() : null;
+    }
+    if (totalSleepSec != null && totalSleepSec! > 0) return totalSleepSec;
+    final parts = [deepSec, lightSec, remSec];
+    if (parts.any((p) => p != null)) {
+      final sum = (deepSec ?? 0) + (lightSec ?? 0) + (remSec ?? 0);
+      return sum > 0 ? sum : null;
+    }
+    return null;
+  }
+
+  /// Parse Garmin Connect's `dailySleepDTO` + optional `sleepLevels` payload.
+  factory GarminSleepInput.fromGarminConnectJson(
+    Map<String, dynamic> json, {
+    int utcOffsetMinutes = 0,
+    bool? isFreeNight,
+  }) {
+    final dto = json['dailySleepDTO'] is Map<String, dynamic>
+        ? json['dailySleepDTO'] as Map<String, dynamic>
+        : json;
+
+    final startMs = _asInt(dto['sleepStartTimestampGMT']) ??
+        _asInt(dto['sleepStartTimestampLocal']);
+    final endMs = _asInt(dto['sleepEndTimestampGMT']) ??
+        _asInt(dto['sleepEndTimestampLocal']);
+
+    // Infer local offset if both GMT and Local timestamps are present.
+    var offsetMin = utcOffsetMinutes;
+    final gmtStart = _asInt(dto['sleepStartTimestampGMT']);
+    final localStart = _asInt(dto['sleepStartTimestampLocal']);
+    if (offsetMin == 0 && gmtStart != null && localStart != null) {
+      offsetMin = ((localStart - gmtStart) / 60000.0).round();
+    }
+
+    final rawLevels = json['sleepLevels'] ?? dto['sleepLevels'];
+    final stages = <GarminSleepStage>[];
+    if (rawLevels is List) {
+      for (final item in rawLevels) {
+        if (item is! Map) continue;
+        final s = _parseIsoOrMs(item['startGMT'], assumeUtc: true);
+        final e = _parseIsoOrMs(item['endGMT'], assumeUtc: true);
+        final label = GarminSleepStage.normalizeStage(
+          item['activityLevel'] ?? item['stage'],
+        );
+        if (s != null && e != null && e > s && label != null) {
+          stages.add(GarminSleepStage(startMs: s, endMs: e, stage: label));
+        }
+      }
+      stages.sort((a, b) => a.startMs.compareTo(b.startMs));
+    }
+
+    return GarminSleepInput(
+      startMs: startMs,
+      endMs: endMs,
+      stages: stages,
+      totalSleepSec: _asInt(dto['sleepTimeSeconds']),
+      deepSec: _asInt(dto['deepSleepSeconds']),
+      lightSec: _asInt(dto['lightSleepSeconds']),
+      remSec: _asInt(dto['remSleepSeconds']),
+      awakeSec: _asInt(dto['awakeSleepSeconds']),
+      utcOffsetMinutes: offsetMin,
+      isFreeNight: isFreeNight,
+    );
+  }
+}
+
+/// One Garmin workout / activity (from Garmin Connect, `.FIT`, or Intervals.icu).
+class GarminWorkoutInput {
+  final String? id;
+  final String sport;
+  final int startMs;
+  final int endMs;
+
+  /// High-resolution HR samples during the workout (typically 1 Hz from `.FIT`).
+  final List<GarminTimedValue> hrSeries;
+
+  /// Optional post-workout HR tail samples (for `hrRecovery`). When omitted,
+  /// callers can still compute HRR if [hrSeries] extends past the peak effort.
+  final List<GarminTimedValue> recoveryHrTail;
+
+  /// Optional beat-to-beat RR intervals (e.g. when recorded with a chest strap
+  /// like HRM-Pro or Polar H10).
+  final RrSeries? rrSeries;
+
+  /// Optional Garmin-reported summary values (kept for transparency, never used
+  /// to fabricate analytics inputs).
+  final double? garminCaloriesKcal;
+  final double? distanceMeters;
+  final double? avgHr;
+  final double? maxHr;
+
+  const GarminWorkoutInput({
+    this.id,
+    required this.sport,
+    required this.startMs,
+    required this.endMs,
+    this.hrSeries = const [],
+    this.recoveryHrTail = const [],
+    this.rrSeries,
+    this.garminCaloriesKcal,
+    this.distanceMeters,
+    this.avgHr,
+    this.maxHr,
+  });
+
+  /// Parse an Intervals.icu activity JSON (with optional `streams` map holding
+  /// `time` in seconds and `heartrate` in bpm).
+  factory GarminWorkoutInput.fromIntervalsIcuJson(
+    Map<String, dynamic> json, {
+    List<int>? timeSecStream,
+    List<num?>? hrStream,
+  }) {
+    final startMs = _parseIsoOrMs(json['start_date']) ??
+        _parseIsoOrMs(json['start_date_local']) ??
+        0;
+    final elapsedSec =
+        _asInt(json['elapsed_time']) ?? _asInt(json['moving_time']) ?? 0;
+    final endMs = startMs + elapsedSec * 1000;
+
+    final hrSeries = <GarminTimedValue>[];
+    if (timeSecStream != null &&
+        hrStream != null &&
+        timeSecStream.length == hrStream.length) {
+      for (var i = 0; i < timeSecStream.length; i++) {
+        final v = hrStream[i];
+        if (v != null && v > 0) {
+          hrSeries.add(
+            GarminTimedValue(startMs + timeSecStream[i] * 1000, v.toDouble()),
+          );
+        }
+      }
+    }
+
+    return GarminWorkoutInput(
+      id: json['id']?.toString(),
+      sport: (json['type'] ?? json['sport_type'] ?? 'other').toString(),
+      startMs: startMs,
+      endMs: endMs,
+      hrSeries: hrSeries,
+      garminCaloriesKcal: _asDouble(json['calories']),
+      distanceMeters: _asDouble(json['distance']),
+      avgHr: _asDouble(json['average_heartrate']),
+      maxHr: _asDouble(json['max_heartrate']),
+    );
+  }
+}
+
+/// Complete Garmin data bundle for one calendar / wake-to-wake day.
+///
+/// Every measurement field is nullable: partial days, older Garmin watches
+/// without skin temperature, or Intervals.icu days without 2-min HR streams all
+/// flow through cleanly while preserving OpenStrap's abstention contract.
+class GarminDayInput {
+  /// Wake-day label in `YYYY-MM-DD` format.
+  final String date;
+
+  /// Nocturnal or daily resting heart rate (bpm).
+  final double? restingHr;
+
+  /// Nocturnal HRV summary (RMSSD in ms, e.g. Garmin `hrvSummary.lastNightAvg`
+  /// or Intervals.icu `hrv`).
+  final double? hrvNightlyMs;
+
+  /// Optional 5-minute overnight HRV readings from Garmin (`hrvReadings`).
+  /// When [hrvNightlyMs] is absent, the adapter computes the median RMSSD over
+  /// valid readings.
+  final List<GarminTimedValue> hrv5MinSeries;
+
+  /// Optional all-day heart rate samples (typically 2-min cadence from Garmin
+  /// Connect `heartRateValues` or 1-min/1-Hz from `.FIT`).
+  final List<GarminTimedValue> hrSeries;
+
+  /// Nocturnal average respiration rate (breaths/min).
+  final double? respRate;
+
+  /// Nocturnal average skin temperature deviation in °C (Garmin Elevate Gen 5,
+  /// e.g. `+0.3` °C vs personal watch baseline). Stored as relative signal,
+  /// never presented as absolute core body temperature.
+  final double? skinTempDeltaC;
+
+  /// Optional overnight wrist skin temperature samples in °C (if available
+  /// from raw monitoring `.FIT` files). Converted to centi-°C for
+  /// `nightlySkinTemp(..., deviceFamily: 'garmin')`.
+  final List<GarminTimedValue> skinTempSeriesC;
+
+  /// Average nocturnal/daily SpO2 (%) as reported by Garmin (relative trend).
+  final double? spo2Avg;
+
+  /// Garmin native Sleep Score (0..100, from `dailySleepDTO.sleepScores.overall.value`),
+  /// preserved transparently alongside OpenStrap's published hypnogram metrics.
+  final double? garminSleepScore;
+
+  /// Garmin native Morning Training Readiness score (0..100, from
+  /// `/metrics-service/metrics/trainingreadiness/...`), preserved alongside
+  /// OpenStrap's transparent autonomic `readinessComposite`.
+  final double? garminTrainingReadiness;
+
+  /// Garmin all-day stress average (0..100, informational).
+  final double? stressAvg;
+
+  /// Garmin Body Battery min/max (0..100, informational).
+  final double? bodyBatteryMin;
+  final double? bodyBatteryMax;
+
+  /// Daily step count.
+  final int? steps;
+
+  /// Optional main sleep session for this wake day.
+  final GarminSleepInput? sleep;
+
+  /// Optional daytime naps (durations in seconds or full sessions).
+  final List<GarminSleepInput> naps;
+
+  /// Workouts completed on this day.
+  final List<GarminWorkoutInput> workouts;
+
+  /// Optional luteal-phase flag for cycle-aware `tempIllnessFlag`.
+  final bool? lutealPhase;
+
+  /// Optional user journal tags logged on this day (e.g. `{'caffeine', 'sauna'}`).
+  final Set<String> journalTags;
+
+  const GarminDayInput({
+    required this.date,
+    this.restingHr,
+    this.hrvNightlyMs,
+    this.hrv5MinSeries = const [],
+    this.hrSeries = const [],
+    this.respRate,
+    this.skinTempDeltaC,
+    this.skinTempSeriesC = const [],
+    this.spo2Avg,
+    this.garminSleepScore,
+    this.garminTrainingReadiness,
+    this.stressAvg,
+    this.bodyBatteryMin,
+    this.bodyBatteryMax,
+    this.steps,
+    this.sleep,
+    this.naps = const [],
+    this.workouts = const [],
+    this.lutealPhase,
+    this.journalTags = const {},
+  });
+
+  /// Parse a combined Garmin Connect JSON bundle for one day.
+  ///
+  /// Accepts optional sub-payloads directly as returned by Garmin Connect
+  /// endpoints (e.g. via `python-garminconnect` or direct mobile HTTP):
+  ///   - [summary]: `/usersummary-service/usersummary/daily/...`
+  ///   - [heartRates]: `/wellness-service/wellness/dailyHeartRate/...`
+  ///   - [hrv]: `/hrv-service/hrv/...`
+  ///   - [sleep]: `/wellness-service/wellness/dailySleepData/...`
+  ///   - [respiration]: `/wellness-service/wellness/daily/respiration/...`
+  ///   - [workouts]: pre-parsed list of [GarminWorkoutInput]
+  factory GarminDayInput.fromGarminConnectJson({
+    required String date,
+    Map<String, dynamic>? summary,
+    Map<String, dynamic>? heartRates,
+    Map<String, dynamic>? hrv,
+    Map<String, dynamic>? sleep,
+    Map<String, dynamic>? respiration,
+    Map<String, dynamic>? trainingReadiness,
+    List<GarminWorkoutInput> workouts = const [],
+    Set<String> journalTags = const {},
+    bool? lutealPhase,
+    bool strictNocturnalOnly = true,
+  }) {
+    // 1. Sleep & optional naps (`napTimeSeconds`). Parse sleep first so we
+    // know whether this day actually has an overnight measurement (crucial for
+    // Garmin Connect: on days without overnight wear, or at 01:00 AM before
+    // bedtime, Garmin populates `restingHeartRate` and `avgWakingRespiration`
+    // from daytime/awake readings that are ~5–15 bpm and ~2–6 br/min higher
+    // than true nocturnal values).
+    final parsedSleep =
+        sleep != null ? GarminSleepInput.fromGarminConnectJson(sleep) : null;
+    final sleepDto = sleep?['dailySleepDTO'] is Map<String, dynamic>
+        ? sleep!['dailySleepDTO'] as Map<String, dynamic>
+        : sleep;
+    final hasOvernightSleep = (parsedSleep?.effectiveSleepSec ?? 0) >= 1800;
+    final napSec = _asInt(sleepDto?['napTimeSeconds']);
+    final naps = <GarminSleepInput>[
+      if (napSec != null && napSec > 0) GarminSleepInput(totalSleepSec: napSec),
+    ];
+
+    // 2. Nocturnal resting HR: when [strictNocturnalOnly] is true (default),
+    // only trust Garmin's daily `restingHeartRate` when overnight sleep was
+    // actually recorded (prevents daytime/pre-sleep HR from polluting nocturnal
+    // baselines).
+    final rawRhr = _asDouble(summary?['restingHeartRate']) ??
+        _asDouble(heartRates?['restingHeartRate']);
+    final rhr = ((!strictNocturnalOnly || hasOvernightSleep) &&
+            rawRhr != null &&
+            rawRhr > 0)
+        ? rawRhr
+        : null;
+
+    // 3. All-day HR series (`heartRateValues`: [[tsMs, bpm], ...]), plus
+    // Garmin's dedicated `sleepHeartRate` list (`[{startGMT, value}, ...]`) so
+    // nights starting before midnight keep full overnight HR coverage.
+    final hrByTs = <int, double>{};
+    final rawSleepHr = sleep?['sleepHeartRate'];
+    if (rawSleepHr is List) {
+      for (final item in rawSleepHr) {
+        if (item is! Map) continue;
+        final ts = _parseIsoOrMs(item['startGMT'], assumeUtc: true);
+        final bpm = _asDouble(item['value']);
+        if (ts != null && bpm != null && bpm > 0) {
+          hrByTs[ts] = bpm;
+        }
+      }
+    }
+    final rawHrValues = heartRates?['heartRateValues'];
+    if (rawHrValues is List) {
+      for (final row in rawHrValues) {
+        if (row is List && row.length >= 2) {
+          final ts = _asInt(row[0]);
+          final bpm = _asDouble(row[1]);
+          if (ts != null && bpm != null && bpm > 0) {
+            hrByTs[ts] = bpm;
+          }
+        }
+      }
+    }
+    final hrSeries = <GarminTimedValue>[
+      for (final e in hrByTs.entries) GarminTimedValue(e.key, e.value),
+    ]..sort((a, b) => a.tsMs.compareTo(b.tsMs));
+
+    // 4. Overnight HRV summary & 5-minute readings.
+    final hrvSummary = hrv?['hrvSummary'] is Map<String, dynamic>
+        ? hrv!['hrvSummary'] as Map<String, dynamic>
+        : hrv;
+    final hrvNightly = _asDouble(hrvSummary?['lastNightAvg']) ??
+        _asDouble(hrvSummary?['lastNight']);
+    final hrvSeries = <GarminTimedValue>[];
+    final rawHrvReadings = hrv?['hrvReadings'];
+    if (rawHrvReadings is List) {
+      for (final item in rawHrvReadings) {
+        if (item is! Map) continue;
+        final ts = _parseIsoOrMs(item['readingTimeGMT'], assumeUtc: true) ??
+            _parseIsoOrMs(item['readingTimeLocal']);
+        final val = _asDouble(item['hrvValue']);
+        if (ts != null && val != null && val > 0) {
+          hrvSeries.add(GarminTimedValue(ts, val));
+        }
+      }
+      hrvSeries.sort((a, b) => a.tsMs.compareTo(b.tsMs));
+    }
+
+    // 5. Nocturnal respiration: when [strictNocturnalOnly] is true (default),
+    // never fall back to daytime `avgWakingRespirationValue`.
+    final resp = _asDouble(sleepDto?['averageRespirationValue']) ??
+        _asDouble(respiration?['avgSleepRespirationValue']) ??
+        (!strictNocturnalOnly
+            ? _asDouble(summary?['avgWakingRespirationValue'])
+            : null);
+
+    // 6. Skin temperature deviation (Elevate Gen 5, in °C).
+    final skinTempDeltaC = _asDouble(sleepDto?['avgSkinTempDeviationC']) ??
+        _asDouble(summary?['avgSkinTempDeviationC']);
+
+    // 7. SpO2, Garmin native Sleep Score & Training Readiness, Stress, Body Battery, Steps.
+    final spo2 = _asDouble(sleepDto?['averageSpO2Value']) ??
+        _asDouble(summary?['averageSpo2']);
+    final sleepScoresMap = sleepDto?['sleepScores'] is Map
+        ? sleepDto!['sleepScores'] as Map
+        : null;
+    final overallSleepMap = sleepScoresMap?['overall'] is Map
+        ? sleepScoresMap!['overall'] as Map
+        : null;
+    final garminSleepScore = _asDouble(overallSleepMap?['value']);
+    final garminTr = _asDouble(trainingReadiness?['score']);
+    final stress = _asDouble(summary?['averageStressLevel']);
+    final bbMin = _asDouble(summary?['bodyBatteryLowestValue']);
+    final bbMax = _asDouble(summary?['bodyBatteryHighestValue']);
+    final steps = _asInt(summary?['totalSteps']);
+
+    return GarminDayInput(
+      date: date,
+      restingHr: (rhr != null && rhr > 0) ? rhr : null,
+      hrvNightlyMs: (hrvNightly != null && hrvNightly > 0) ? hrvNightly : null,
+      hrv5MinSeries: hrvSeries,
+      hrSeries: hrSeries,
+      respRate: (resp != null && resp > 0) ? resp : null,
+      skinTempDeltaC: skinTempDeltaC,
+      spo2Avg: (spo2 != null && spo2 > 0) ? spo2 : null,
+      garminSleepScore: garminSleepScore,
+      garminTrainingReadiness: garminTr,
+      stressAvg: (stress != null && stress >= 0) ? stress : null,
+      bodyBatteryMin: bbMin,
+      bodyBatteryMax: bbMax,
+      steps: steps,
+      sleep: parsedSleep,
+      naps: naps,
+      workouts: workouts,
+      lutealPhase: lutealPhase,
+      journalTags: journalTags,
+    );
+  }
+
+  /// Parse a daily wellness object from the Intervals.icu API
+  /// (`GET /api/v1/athlete/{id}/wellness/{date}`), which receives official
+  /// Garmin Connect Health + Activity syncs.
+  factory GarminDayInput.fromIntervalsIcuJson(
+    Map<String, dynamic> json, {
+    List<GarminWorkoutInput> workouts = const [],
+    Set<String> journalTags = const {},
+    bool? lutealPhase,
+    bool strictNocturnalOnly = true,
+  }) {
+    final date = (json['id'] ?? json['date'] ?? '').toString();
+    final sleepSecs = _asInt(json['sleepSecs']);
+    final hasOvernightSleep = sleepSecs != null && sleepSecs >= 1800;
+    final sleep = (sleepSecs != null && sleepSecs > 0)
+        ? GarminSleepInput(totalSleepSec: sleepSecs)
+        : null;
+
+    final rawRhr = _asDouble(json['restingHR']);
+    final rhr =
+        (!strictNocturnalOnly || hasOvernightSleep) ? rawRhr : null;
+    final hrv = _asDouble(json['hrv']);
+    final rawResp = _asDouble(json['respiration']);
+    final resp =
+        (!strictNocturnalOnly || hasOvernightSleep) ? rawResp : null;
+    final spo2 = _asDouble(json['spO2']);
+    final steps = _asInt(json['steps']);
+    final stress = _asDouble(json['stress']);
+
+    return GarminDayInput(
+      date: date,
+      restingHr: (rhr != null && rhr > 0) ? rhr : null,
+      hrvNightlyMs: (hrv != null && hrv > 0) ? hrv : null,
+      respRate: (resp != null && resp > 0) ? resp : null,
+      spo2Avg: (spo2 != null && spo2 > 0) ? spo2 : null,
+      stressAvg: (stress != null && stress >= 0) ? stress : null,
+      steps: steps,
+      sleep: sleep,
+      workouts: workouts,
+      lutealPhase: lutealPhase,
+      journalTags: journalTags,
+    );
+  }
+}
+
+/// User physiological profile used for TRIMP, HR zones, and calorie estimation.
+class GarminProfile {
+  final Sex sex;
+
+  /// Explicit max HR (bpm). When null, Tanaka (208 − 0.7 × age) is used if
+  /// [age] is provided; otherwise max-HR-dependent metrics honestly abstain.
+  final double? maxHr;
+  final double? age;
+  final double? weightKg;
+  final double? heightCm;
+
+  /// Optional explicit baseline sleep need in minutes (used for coaching when
+  /// unconstrained free-night baseline is not yet established).
+  final double? baselineSleepNeedMin;
+
+  const GarminProfile({
+    required this.sex,
+    this.maxHr,
+    this.age,
+    this.weightKg,
+    this.heightCm,
+    this.baselineSleepNeedMin,
+  });
+
+  /// Effective HRmax: explicit [maxHr], or Tanaka(age) when [age] is set.
+  double? get effectiveMaxHr {
+    if (maxHr != null && maxHr!.isFinite && maxHr! > 0) return maxHr;
+    if (age != null && age!.isFinite && age! > 0) {
+      return 208.0 - 0.7 * age!;
+    }
+    return null;
+  }
+
+  /// Build a [WorkoutUserProfile] for OpenStrap's Keytel calorie estimator when
+  /// weight, height, and age are available.
+  WorkoutUserProfile? toWorkoutUserProfile() {
+    if (weightKg == null || heightCm == null || age == null) return null;
+    if (weightKg! <= 0 || heightCm! <= 0 || age! <= 0) return null;
+    return WorkoutUserProfile(
+      weightKg: weightKg!,
+      heightCm: heightCm!,
+      age: age!,
+      sex: sex == Sex.female ? 'female' : 'male',
+    );
+  }
+}
+
+double? _asDouble(Object? v) {
+  if (v is num) {
+    final d = v.toDouble();
+    return d.isFinite ? d : null;
+  }
+  if (v is String) {
+    final d = double.tryParse(v);
+    return (d != null && d.isFinite) ? d : null;
+  }
+  return null;
+}
+
+int? _asInt(Object? v) {
+  if (v is int) return v;
+  if (v is num) return v.isFinite ? v.round() : null;
+  if (v is String) return int.tryParse(v);
+  return null;
+}
+
+int? _parseIsoOrMs(Object? v, {bool assumeUtc = false}) {
+  if (v == null) return null;
+  if (v is num) {
+    if (!v.isFinite) return null;
+    final n = v.round();
+    // Heuristic: values < 10^11 are Unix seconds, otherwise milliseconds.
+    return n < 100000000000 ? n * 1000 : n;
+  }
+  if (v is String) {
+    final s = v.trim();
+    final asInt = int.tryParse(s);
+    if (asInt != null) {
+      return asInt < 100000000000 ? asInt * 1000 : asInt;
+    }
+    // Garmin GMT fields omit the 'Z' suffix (e.g. "2026-11-22T00:22:11.0").
+    // Without appending 'Z' first, Dart parses timezone-less ISO strings in
+    // the host's local timezone and shifts GMT timestamps by the local offset.
+    final hasTz = RegExp(r'(Z|[+-]\d{2}:?\d{2})$', caseSensitive: false)
+        .hasMatch(s);
+    final candidate = (assumeUtc && !hasTz) ? '${s}Z' : s;
+    final dt = DateTime.tryParse(candidate) ?? DateTime.tryParse('${s}Z');
+    return dt?.millisecondsSinceEpoch;
+  }
+  return null;
+}
