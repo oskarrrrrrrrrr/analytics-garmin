@@ -216,3 +216,19 @@ References added for the methods above:
 - Banister, E. W., Calvert, T. W., Savage, M. V., Bach, T. (1975). A systems model of training for athletic performance. Australian Journal of Sports Medicine 7:57-61.
 - Morton, R. H., Fitz-Clarke, J. R., Banister, E. W. (1990). Modeling human performance in running. Journal of Applied Physiology 69(3):1171-1177.
 - Berry, R. B., et al. The AASM Manual for the Scoring of Sleep and Associated Events: Rules, Terminology and Technical Specifications. American Academy of Sleep Medicine. Used for duration terminology; application conventions are listed in the hypnogram row.
+
+## Optional on-demand estimates in edge.dart
+
+These APIs operate only on caller-provided observations. Absent results are
+nullable. None updates the day pipeline or estimates a diagnosis.
+
+| Function | Interpretation and evidence |
+|---|---|
+| RestingBin, restingWindow | ESTIMATE, low confidence. Five-minute PRV windows use the existing Baevsky SI. Motion, HR and coverage gates are conservative heuristics. The raw cadence byte is unverified. |
+| EdgeSleep | ESTIMATE, low confidence. Equal-weight geometric mean of sleep need met, efficiency, adjacent-night agreement (Phillips et al. 2017) and observed fraction below high SI. All four are required. The combination is unvalidated. |
+| phenotypicAge | Levine et al., Aging 2018, Supplement 1, doi:10.18632/aging.101414. Clinical PhenoAge from one fasting draw. Age bounds follow Liu et al., doi:10.1371/journal.pmed.1002718. App input safeguards are additional. |
+| relativeLoad | RELATIVE. Ratio to the historical median for the same exercise and unit. |
+| estimateStrengthSplit | ESTIMATE, low confidence. Descriptive median of similar, earlier user-labelled sessions. Leave-one-out spread checks describe internal consistency only. |
+| estimatePlateGrams | ESTIMATE, low confidence. Shoelace area ratio for manually confirmed equal thickness and food density in one overhead image. Requires a weighed reference. |
+| epleyOneRepMax | ESTIMATE. Epley B. (1985), Poundage Chart. External load times (1 + reps / 30), restricted to 2–10 repetitions. |
+| scaleNutrient | Proportional conversion of a known nutrient value in the same quantity unit. No nutritional inference from images. |
