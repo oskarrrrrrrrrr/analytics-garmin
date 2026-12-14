@@ -2,7 +2,8 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
-import '../../tool/illness_validation/src/engine_api.dart';
+import 'package:openstrap_analytics/garmin.dart'
+    show KoerperCheckDay, KoerperConfidence, KoerperLight;
 import '../../tool/illness_validation/src/engine_detector.dart';
 import '../../tool/illness_validation/src/metrics.dart';
 import '../../tool/illness_validation/src/model.dart';
@@ -26,8 +27,9 @@ class _FixedDetector implements IllnessDetector {
         for (final n in nights)
           NightVerdict(
             day: n.day,
-            level:
-                alertDays.contains(n.day) ? AlertLevel.yellow : AlertLevel.green,
+            level: alertDays.contains(n.day)
+                ? AlertLevel.yellow
+                : AlertLevel.green,
             baselineReady: true,
           ),
       ];
@@ -44,7 +46,12 @@ void main() {
   group('day numbers', () {
     test('round-trip and epoch', () {
       expect(dayNumber(1970, 1, 1), 0);
-      for (final s in ['2020-02-29', '2024-12-31', '1999-03-01', '2028-06-17']) {
+      for (final s in [
+        '2020-02-29',
+        '2024-12-31',
+        '1999-03-01',
+        '2028-06-17'
+      ]) {
         expect(dayToIso(parseIsoDay(s)), s);
       }
       expect(parseIsoDay('2021-03-01') - parseIsoDay('2021-02-28'), 1);
@@ -70,7 +77,8 @@ void main() {
       expect(v.length, 30);
     });
 
-    test('one verdict per night, causal: future spike does not change past', () {
+    test('one verdict per night, causal: future spike does not change past',
+        () {
       final base = _flat(60, 60);
       final spiked = [
         ...base.take(59),
@@ -129,7 +137,8 @@ void main() {
       // median, but readiness proves the window boundary: drop one early
       // night and the baseline is no longer ready.
       final nights = [
-        for (var d = 1000; d < 1014; d++) NightlyFeatures(day: d, restingHr: 60),
+        for (var d = 1000; d < 1014; d++)
+          NightlyFeatures(day: d, restingHr: 60),
         const NightlyFeatures(day: 1014, restingHr: 90),
         const NightlyFeatures(day: 1015, restingHr: 90),
         const NightlyFeatures(day: 1016, restingHr: 90),
@@ -238,7 +247,23 @@ void main() {
 
     test('KoerperLight → NightVerdict', () {
       NightVerdict v(KoerperLight? l) => fromEngineDay(
-          7, l == null ? null : KoerperCheckDay(date: 'x', light: l));
+          7,
+          l == null
+              ? null
+              : KoerperCheckDay(
+                  date: 'x',
+                  light: l,
+                  rawLight: l,
+                  signals: const [],
+                  reasons: const [],
+                  confounders: const [],
+                  likelyCause: null,
+                  damped: false,
+                  signalsAvailable: 0,
+                  signalsTotal: 5,
+                  coverage: 0,
+                  confidence: KoerperConfidence.values.first,
+                  score: 0));
       expect(v(KoerperLight.learning).baselineReady, isFalse);
       expect(v(KoerperLight.noData).baselineReady, isFalse);
       expect(v(null).baselineReady, isFalse);
@@ -248,9 +273,11 @@ void main() {
       expect(v(KoerperLight.red).baselineReady, isTrue);
     });
 
-    test('stub engine fails loudly until the real engine is merged', () {
-      expect(() => const EngineDetector().evaluate(_flat(3, 60)),
-          throwsUnsupportedError);
+    test('the real engine scores a night per input and learns first', () {
+      final v = const EngineDetector().evaluate(_flat(3, 60));
+      expect(v, hasLength(3));
+      expect(v.every((n) => !n.baselineReady), isTrue,
+          reason: 'three nights are not a baseline');
     });
   });
 
@@ -271,9 +298,9 @@ void main() {
       // A gap of three missing nights is not bridged.
       final gappy = _flat(60, 60)
         ..removeWhere((n) => n.day >= 1032 && n.day <= 1034);
-      final r3 = evaluate(
-          [Participant(id: 'g', nights: gappy, onsets: const [], healthy: true)],
-          _FixedDetector({1031, 1035}));
+      final r3 = evaluate([
+        Participant(id: 'g', nights: gappy, onsets: const [], healthy: true)
+      ], _FixedDetector({1031, 1035}));
       expect(r3.healthyFalseAlarms, 2);
     });
 
@@ -302,8 +329,11 @@ void main() {
       // Two cells; cell B is perfect on participant 0 only, so in-sample it
       // wins, but the fold that holds out participant 0 must pick cell A.
       final ps = [sick(1100), sick(1100), sick(1100)];
-      final a = participantStats(ps, _FixedDetector({1099}), alertAt: AlertLevel.yellow);
-      final bDet = _PerParticipant({0: {1099}});
+      final a = participantStats(ps, _FixedDetector({1099}),
+          alertAt: AlertLevel.yellow);
+      final bDet = _PerParticipant({
+        0: {1099}
+      });
       final b = [
         for (var i = 0; i < 3; i++)
           participantStat(ps[i], bDet.forIndex(i), AlertLevel.yellow),
@@ -315,8 +345,8 @@ void main() {
         a[1],
         a[2],
       ];
-      final res = leaveOneParticipantOut(
-          [GridCell('A', a2), GridCell('B', b)], faCap: 100);
+      final res = leaveOneParticipantOut([GridCell('A', a2), GridCell('B', b)],
+          faCap: 100);
       expect(res.inSampleChoice, 'A'); // 2/3 vs 1/3
       expect(res.heldOut.length, 3);
       expect(res.chosenCount['A'], 3);
@@ -330,14 +360,16 @@ void main() {
       // samples). Deduplicated that is 40 distinct minutes < 60 → no night.
       final hr = StringBuffer('"user","datetime","heartrate"\n');
       for (var m = 0; m < 40; m++) {
-        hr.writeln('"CCCCCCC","2024-02-02 01:${m.toString().padLeft(2, '0')}:00",52');
+        hr.writeln(
+            '"CCCCCCC","2024-02-02 01:${m.toString().padLeft(2, '0')}:00",52');
       }
       File('${dir.path}/CCCCCCC_hr.csv').writeAsStringSync(hr.toString());
-      File('${dir.path}/CCCCCCC_hr_longterm.csv').writeAsStringSync(hr.toString());
+      File('${dir.path}/CCCCCCC_hr_longterm.csv')
+          .writeAsStringSync(hr.toString());
       File('${dir.path}/CCCCCCC_1_hr.csv').writeAsStringSync(hr.toString());
-      File('${dir.path}/CCCCCCC_sleep.csv').writeAsStringSync(
-          '"user","datetime","stage_duration","stage"\n'
-          '"CCCCCCC","2024-02-02 01:00:00",3600,"deep"\n');
+      File('${dir.path}/CCCCCCC_sleep.csv')
+          .writeAsStringSync('"user","datetime","stage_duration","stage"\n'
+              '"CCCCCCC","2024-02-02 01:00:00",3600,"deep"\n');
       final g = groupFiles(dir);
       expect(g['CCCCCCC']!['hr']!.length, 3);
       expect(extractParticipant('CCCCCCC', g['CCCCCCC']!), isEmpty);
@@ -346,14 +378,16 @@ void main() {
       final lt = StringBuffer('"user","datetime","heartrate"\n');
       for (var s = 0; s < 70 * 60; s += 15) {
         final m = s ~/ 60;
-        final t = '2024-02-03 0${1 + m ~/ 60}:${(m % 60).toString().padLeft(2, '0')}:'
+        final t =
+            '2024-02-03 0${1 + m ~/ 60}:${(m % 60).toString().padLeft(2, '0')}:'
             '${(s % 60).toString().padLeft(2, '0')}';
         lt.writeln('"CCCCCCC","$t",${s % 60 == 0 ? 60 : 50}');
       }
-      File('${dir.path}/CCCCCCC_hr_longterm.csv').writeAsStringSync(lt.toString());
-      File('${dir.path}/CCCCCCC_sleep.csv').writeAsStringSync(
-          '"user","datetime","stage_duration","stage"\n'
-          '"CCCCCCC","2024-02-03 01:00:00",4200,"light"\n');
+      File('${dir.path}/CCCCCCC_hr_longterm.csv')
+          .writeAsStringSync(lt.toString());
+      File('${dir.path}/CCCCCCC_sleep.csv')
+          .writeAsStringSync('"user","datetime","stage_duration","stage"\n'
+              '"CCCCCCC","2024-02-03 01:00:00",4200,"light"\n');
       final rows = extractParticipant('CCCCCCC', groupFiles(dir)['CCCCCCC']!);
       expect(rows.single.samples, 70); // distinct minutes
       expect(rows.single.rhr, 52.5); // mean of 60,50,50,50 per minute
@@ -370,8 +404,13 @@ void main() {
 
     test('sick flag covers onset..+21, not the pre-onset nights', () {
       final nights = {'A': _flat(80, 60)};
-      final ps = buildParticipants(nights, {'A': [1040]});
-      final sickDays = [for (final n in ps.single.nights) if (n.sick) n.day];
+      final ps = buildParticipants(nights, {
+        'A': [1040]
+      });
+      final sickDays = [
+        for (final n in ps.single.nights)
+          if (n.sick) n.day
+      ];
       expect(sickDays.first, 1040);
       expect(sickDays.last, 1040 + illnessAfter);
     });
@@ -423,9 +462,9 @@ void main() {
       }
       File('${dir.path}/AAAAAAA_hr.csv').writeAsStringSync(hr.toString());
       File('${dir.path}/AAAAAAA_steps.csv').writeAsStringSync(steps.toString());
-      File('${dir.path}/AAAAAAA_sleep.csv').writeAsStringSync(
-          '"user","datetime","stage_duration","stage"\n'
-          '"AAAAAAA","2024-01-01 23:00:00",7200,"light"\n');
+      File('${dir.path}/AAAAAAA_sleep.csv')
+          .writeAsStringSync('"user","datetime","stage_duration","stage"\n'
+              '"AAAAAAA","2024-01-01 23:00:00",7200,"light"\n');
 
       final groups = groupFiles(dir);
       expect(groups.keys, ['AAAAAAA']);

@@ -244,30 +244,11 @@ Always quote hit rates together with the chance column.
 
 ## Plugging in the real engine
 
-The adapter already exists: `tool/illness_validation/src/engine_detector.dart`
-(`EngineDetector implements IllnessDetector`). On this branch it compiles
-against `src/engine_api.dart`, a stub that mirrors exactly the engine API
-subset it uses (`KoerperNight`, `KoerperLight`, `KoerperCheckDay`,
-`KoerperCheckConfig`, `koerperCheckSeries`). The stub's `koerperCheckSeries`
-throws.
-
-**Patch after merging `ps/koerper-check-engine`.** In `engine_detector.dart`,
-replace
-
-```dart
-import 'engine_api.dart';
-```
-
-with
-
-```dart
-import 'package:openstrap_analytics/garmin.dart'
-    show KoerperCheckConfig, KoerperCheckDay, KoerperLight, KoerperNight,
-        koerperCheckSeries;
-```
-
-then delete `src/engine_api.dart`. Then register `EngineDetector` in
-`illness_validation.dart`, for example behind `--detector engine`.
+The adapter is `tool/illness_validation/src/engine_detector.dart`
+(`EngineDetector implements IllnessDetector`). Since the engine is merged it
+imports `package:openstrap_analytics/garmin.dart` directly; the stub is gone.
+`illness_validation.dart run` reports the engine next to the reference
+detector (heart rate only, `minReadySignals: 1`).
 
 **Mapping:**
 - `NightlyFeatures` maps to `KoerperNight`: the date, the five signals and `markedSick`.
@@ -289,6 +270,21 @@ On HR alone the engine's yellow has a lower raw hit rate than the reference
 detector but much lower chance (24 % against 53 %). It therefore shows a
 larger lift, and it is the only configuration with a fresh-run lift clearly
 above zero. Its early-warning lift is borderline: the CI touches 0.
+
+**Rerun after the engine review fixes (engine merged at 5da4b6b, HEAD of the
+engine lane 03b2724).** Those fixes abstain on quantized or constant baselines
+and turn a single strong signal at z ≥ redZ yellow instead of green:
+
+| Engine config | Alert at | Hit rate [Wilson] | Chance | Lift any [95 % CI] | Fresh lift | Early warning vs chance | FA / person-month (healthy, pooled) |
+|---|---|---|---|---|---|---|---|
+| `minReadySignals: 1` | yellow | 66 % [50, 79] (25/38) | 29 % | +37 pp [19, 55], p 0.001 | +37 pp [18, 57] | 26 % vs 15 %: +11 pp [−3, 26], p 0.036 | **1.21, 1.26** |
+| `minReadySignals: 1` | red | 0 % | 0 % | 0 | 0 | 0 | 0.00 (by design) |
+
+The lift over chance holds. Yellow now fires more often on healthy nights
+(1.21 instead of 0.94 per person-month), because one strong signal far out is
+yellow by itself. That is above the target of 0.5 per person-month. It is
+acceptable only because yellow never pushes and is worded as "observe". Red,
+the only pushed state, cannot be measured on heart rate alone.
 
 The engine defaults were themselves informed by revision 1 of this report,
 which used the same data. These numbers are therefore **not independent

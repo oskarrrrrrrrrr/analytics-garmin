@@ -17,6 +17,9 @@ import 'dart:io';
 
 import 'src/metrics.dart';
 import 'src/model.dart';
+import 'package:openstrap_analytics/garmin.dart' show KoerperCheckConfig;
+
+import 'src/engine_detector.dart';
 import 'src/reference_detector.dart';
 import 'src/stanford.dart';
 import 'src/synthetic.dart';
@@ -45,7 +48,8 @@ void main(List<String> args) {
       final labels = readLabels(File(_req(opts, 'labels')));
       _report(buildParticipants(nights, labels), opts);
     case 'synthetic':
-      _report(syntheticCohort(seed: int.tryParse(opts['seed'] ?? '') ?? 7), opts);
+      _report(
+          syntheticCohort(seed: int.tryParse(opts['seed'] ?? '') ?? 7), opts);
     default:
       _usage();
       exit(2);
@@ -105,8 +109,10 @@ void _report(List<Participant> ps, Map<String, String> opts) {
       for (final k in [0.25, 0.5, 1.0]) {
         for (final h in [3.0, 5.0, 8.0]) {
           final p = ReferenceParams(zYellow: z, cusumK: k, cusumH: h);
-          grid.add(GridCell('${level.name} ${p.label}',
-              participantStats(withNights, ReferenceHrDetector(p), alertAt: level)));
+          grid.add(GridCell(
+              '${level.name} ${p.label}',
+              participantStats(withNights, ReferenceHrDetector(p),
+                  alertAt: level)));
           cellParams.add((level, p));
         }
       }
@@ -137,9 +143,22 @@ void _report(List<Participant> ps, Map<String, String> opts) {
     ('recommended (IN-SAMPLE choice)', recommendedParams),
   ]) {
     for (final level in [AlertLevel.yellow, AlertLevel.red]) {
-      block('$label ${params.label}, alert at ${level.name}',
-          participantStats(withNights, ReferenceHrDetector(params), alertAt: level));
+      block(
+          '$label ${params.label}, alert at ${level.name}',
+          participantStats(withNights, ReferenceHrDetector(params),
+              alertAt: level));
     }
+  }
+
+  // The real Körper-Check engine on heart rate alone. Stanford has no
+  // respiration or skin temperature, so one ready signal is enough to leave
+  // learning; red stays unreachable by design (it needs two strong signals).
+  const engine = EngineDetector(KoerperCheckConfig(minReadySignals: 1));
+  for (final level in [AlertLevel.yellow, AlertLevel.red]) {
+    block(
+        'Körper-Check engine (HR only, minReadySignals 1), alert at '
+        '${level.name}',
+        participantStats(withNights, engine, alertAt: level));
   }
 
   final lopo = leaveOneParticipantOut(grid, faCap: faCap);
@@ -183,7 +202,8 @@ void _printResult(EvalResult r) {
   stdout.writeln('lead (any) median ${fmt(r.medianLead, 1)}, histogram '
       '${r.leadHistogram.entries.map((e) => '${e.key}:${e.value}').join(' ')}; '
       'lead (fresh) median ${fmt(r.medianFreshLead, 1)}');
-  stdout.writeln('false alarms/person-month: healthy ${fmt(r.healthyFaPerMonth)} '
+  stdout.writeln(
+      'false alarms/person-month: healthy ${fmt(r.healthyFaPerMonth)} '
       '(${r.healthyFalseAlarms} over ${fmt(r.healthyNights / daysPerMonth, 1)} '
       'person-months), positives outside illness windows '
       '${fmt(r.positiveFaPerMonth)} (${r.positiveFalseAlarms} over '

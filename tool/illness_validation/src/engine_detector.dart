@@ -1,14 +1,6 @@
 // Adapter: the real Körper-Check engine as an [IllnessDetector].
 //
-// AFTER MERGING ps/koerper-check-engine, replace the import below
-//     import 'engine_api.dart';
-// with
-//     import 'package:openstrap_analytics/garmin.dart'
-//         show KoerperCheckConfig, KoerperCheckDay, KoerperLight, KoerperNight,
-//             koerperCheckSeries;
-// and delete engine_api.dart. Nothing else changes: the names, constructor
-// parameters and fields used here are the engine's own (checked against
-// engine commit 66e5af8).
+// Uses the engine from package:openstrap_analytics directly.
 //
 // Mapping:
 //   NightlyFeatures → KoerperNight (wake-day date, the five signals, sick flag).
@@ -22,7 +14,13 @@
 // then red is unreachable by design: its hard gate needs two independent
 // strong signals (redStrongCount = 2).
 
-import 'engine_api.dart';
+import 'package:openstrap_analytics/garmin.dart'
+    show
+        KoerperCheckConfig,
+        KoerperCheckDay,
+        KoerperLight,
+        KoerperNight,
+        koerperCheckSeries;
 import 'model.dart';
 
 class EngineDetector implements IllnessDetector {
