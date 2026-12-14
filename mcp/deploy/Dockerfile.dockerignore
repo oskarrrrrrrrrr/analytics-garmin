@@ -1,0 +1,12 @@
+# Used automatically by BuildKit for mcp/deploy/Dockerfile (context = repo root).
+# Allow-list: ignore everything, then re-include only what the build copies.
+# This keeps token JSONs, GDPR ZIPs, caches and .git out of the build context.
+*
+!pubspec.yaml
+!lib/
+!mcp/pubspec.yaml
+!mcp/pubspec.lock
+!mcp/bin/
+!mcp/lib/
+**/.dart_tool
+**/build
