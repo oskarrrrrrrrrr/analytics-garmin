@@ -48,8 +48,15 @@ class HealthService {
   /// (null: never).
   final Duration? autoSyncAfter;
 
-  /// Minimum time between two Garmin syncs unless forced.
+  /// Minimum time between two Garmin sync attempts unless forced.
   final Duration minSyncInterval;
+
+  /// Hard floor between two sync attempts (successful or not) that even
+  /// `force` cannot undercut: a full sync is hundreds of Garmin requests.
+  final Duration minForcedSyncInterval;
+
+  /// Most days one forced sync triggered over MCP may re-fetch.
+  static const mcpForcedSyncMaxDays = 14;
 
   /// Run the analytics in a background isolate (off in tests for speed of
   /// debugging; results are identical).
@@ -63,7 +70,8 @@ class HealthService {
     DateTime Function()? clock,
     this.warmupDays = 60,
     this.autoSyncAfter = const Duration(minutes: 60),
-    this.minSyncInterval = const Duration(minutes: 2),
+    this.minSyncInterval = const Duration(minutes: 30),
+    this.minForcedSyncInterval = const Duration(minutes: 10),
     this.useIsolate = true,
   }) : _now = clock ?? DateTime.now;
 
@@ -99,12 +107,15 @@ class HealthService {
   ///
   /// Without [days]: from two days before the newest cached day (Garmin
   /// finalises sleep and HRV late), or the last 30 days on an empty cache.
-  /// Capped at 90 days per call.
-  Future<Map<String, Object?>> sync({int? days, bool force = false}) =>
-      _syncInFlight ??= _doSync(days: days, force: force)
+  /// Capped at 90 days per call, and at [mcpForcedSyncMaxDays] for a forced
+  /// sync requested over MCP ([fromMcp]). Attempts are spaced at least
+  /// [minSyncInterval] apart, or [minForcedSyncInterval] with [force].
+  Future<Map<String, Object?>> sync({int? days, bool force = false, bool fromMcp = false}) =>
+      _syncInFlight ??= _doSync(days: days, force: force, fromMcp: fromMcp)
           .whenComplete(() => _syncInFlight = null);
 
-  Future<Map<String, Object?>> _doSync({int? days, required bool force}) async {
+  Future<Map<String, Object?>> _doSync(
+      {int? days, required bool force, required bool fromMcp}) async {
     final src = source;
     if (src == null || !src.signedIn) {
       throw const HealthServiceException(
@@ -113,25 +124,37 @@ class HealthService {
           'GDPR export with `health_mcp import-gdpr <zip>`.');
     }
     final st = store.state();
-    final last = (st['last_sync_ms'] as num?)?.toInt();
+    // Failed attempts count too, so a failing sync is not retried in a loop.
+    final last = (st['last_sync_attempt_ms'] as num?)?.toInt() ??
+        (st['last_sync_ms'] as num?)?.toInt();
     final nowMs = _now().millisecondsSinceEpoch;
-    if (!force && last != null && nowMs - last < minSyncInterval.inMilliseconds) {
+    final guard = force ? minForcedSyncInterval : minSyncInterval;
+    if (last != null && nowMs - last < guard.inMilliseconds) {
+      final ago = ((nowMs - last) / 1000).round();
+      final wait = ((guard.inMilliseconds - (nowMs - last)) / 1000).ceil();
       return {
         'skipped': true,
-        'reason': 'synced ${((nowMs - last) / 1000).round()} s ago; pass force=true to sync again',
+        'reason': force
+            ? 'last sync attempt ${ago}s ago; Garmin is not asked more than once '
+                'every ${minForcedSyncInterval.inMinutes} min, even with force. '
+                'Try again in ${wait}s.'
+            : 'last sync attempt ${ago}s ago; pass force=true to sync again after '
+                '${minForcedSyncInterval.inMinutes} min.',
         'last_sync': _iso(last),
       };
     }
+    store.updateState((s) => s['last_sync_attempt_ms'] = nowMs);
 
     final end = today();
+    final maxDays = force && fromMcp ? mcpForcedSyncMaxDays : 90;
     String start;
     if (days != null) {
-      start = _shift(end, -(days.clamp(1, 90) - 1));
+      start = _shift(end, -(days.clamp(1, maxDays) - 1));
     } else {
       final cached = store.dates();
       final newest = cached.isEmpty ? null : cached.last;
       start = newest == null ? _shift(end, -29) : _shift(newest, -2);
-      final floor = _shift(end, -89);
+      final floor = _shift(end, -(maxDays - 1));
       if (start.compareTo(floor) < 0) start = floor;
       if (start.compareTo(end) > 0) start = _shift(end, -2);
     }
@@ -206,9 +229,14 @@ class HealthService {
   /// Import a Garmin GDPR export. Days already in the cache are kept unless
   /// [overwrite] (Connect data is richer than the export).
   Future<Map<String, Object?>> importGdpr(String zipPath, {bool overwrite = false}) async {
-    final res = useIsolate
-        ? await Isolate.run(() => importGdprZip(zipPath))
-        : importGdprZip(zipPath);
+    final GdprImportResult res;
+    try {
+      res = useIsolate
+          ? await Isolate.run(() => importGdprZip(zipPath))
+          : importGdprZip(zipPath);
+    } on GdprImportLimitException catch (e) {
+      throw HealthServiceException(e.message);
+    }
     final existing = store.dates().toSet();
     final fresh = [
       for (final d in res.days)

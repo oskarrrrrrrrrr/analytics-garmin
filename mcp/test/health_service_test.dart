@@ -149,12 +149,21 @@ void main() {
   });
 
   group('sync behaviour', () {
-    test('refuses a second sync within 2 minutes unless forced', () async {
+    test('sync is spaced 30 min apart, 10 min with force, never closer', () async {
       final f = makeFixture(days: 35);
       addTearDown(f.dispose);
       await f.service.sync(days: 35);
       final again = await f.service.sync();
       expect(again['skipped'], isTrue);
+      // The hard floor holds even with force.
+      final tooSoon = await f.service.sync(force: true);
+      expect(tooSoon['skipped'], isTrue);
+      expect(tooSoon['reason'], contains('even with force'));
+      expect(f.source.calls, hasLength(1));
+      f.advance(const Duration(minutes: 9));
+      expect((await f.service.sync(force: true))['skipped'], isTrue);
+      f.advance(const Duration(minutes: 2));
+      expect((await f.service.sync())['skipped'], isTrue); // 11 min < 30 min
       final forced = await f.service.sync(force: true);
       expect(forced['synced'], isTrue);
       // Incremental: two days before the newest cached day.
@@ -166,6 +175,7 @@ void main() {
       addTearDown(f.dispose);
       await f.service.sync(days: 35);
       final before = f.store.evaluation('2026-11-20');
+      f.advance(const Duration(minutes: 11));
       await f.service.sync(force: true);
       expect(f.store.dirtyFrom, isNull);
       expect(f.store.evaluation('2026-11-20'), before);
@@ -177,9 +187,24 @@ void main() {
       await f.service.sync(days: 35);
       f.source.failWith = const GarminAuthException(
           'Garmin rate limit reached (HTTP 429).', statusCode: 429, isRateLimit: true);
+      f.advance(const Duration(minutes: 11));
       await expectLater(f.service.sync(force: true), throwsA(isA<GarminAuthException>()));
       expect(f.store.dates(), hasLength(35));
       expect((f.store.state()['last_sync_error'] as Map)['message'], contains('429'));
+      // A failed attempt counts for the floor: no retry loop against Garmin.
+      expect((await f.service.sync(force: true))['skipped'], isTrue);
+      expect(f.source.calls, hasLength(2));
+    });
+
+    test('a forced sync over MCP re-fetches at most 14 days', () async {
+      final f = makeFixture(days: 60);
+      addTearDown(f.dispose);
+      await f.service.sync(days: 60, force: true, fromMcp: true);
+      expect(f.source.calls.last, ('2026-12-01', '2026-12-14'));
+      f.advance(const Duration(minutes: 31));
+      // Unforced, or forced from the CLI, the 90-day cap applies.
+      await f.service.sync(days: 60, fromMcp: true);
+      expect(f.source.calls.last, ('2026-10-16', '2026-12-14'));
     });
 
     test('no login: sync explains how to sign in', () async {
@@ -218,6 +243,7 @@ void main() {
       final day = f.source.byDate['2026-12-12']!;
       (day.activities.single['_details'] as Map)['activityDetailMetrics'] =
           <Map<String, Object>>[];
+      f.advance(const Duration(minutes: 11));
       await f.service.sync(force: true);
       final after = f.store.day('2026-12-12')!.input.workouts.single;
       expect(after.hrSeries.length, cached.hrSeries.length);

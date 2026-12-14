@@ -139,9 +139,13 @@ void main() {
     final (err, out) = await c.call('sync_now');
     expect(err, isFalse);
     expect((out as Map)['skipped'], isTrue);
-    final (err2, forced) = await c.call('sync_now', {'force': true});
+    final (_, early) = await c.call('sync_now', {'force': true});
+    expect((early as Map)['skipped'], isTrue);
+    f.advance(const Duration(minutes: 11));
+    final (err2, forced) = await c.call('sync_now', {'force': true, 'days': 60});
     expect(err2, isFalse);
     expect((forced as Map)['synced'], isTrue);
+    expect(f.source.calls.last.$1, '2026-12-01'); // forced over MCP: 14 days
   });
 
   test('bad arguments come back as tool errors, not crashes', () async {

@@ -12,7 +12,11 @@ class Fixture {
   final HealthStore store;
   final FakeGarminSource source;
   final HealthService service;
-  Fixture(this.dir, this.store, this.source, this.service);
+  final void Function(Duration) _advance;
+  Fixture(this.dir, this.store, this.source, this.service, this._advance);
+
+  /// Move the fake clock forward (only when makeFixture made the clock).
+  void advance(Duration d) => _advance(d);
 
   void dispose() {
     if (dir.existsSync()) dir.deleteSync(recursive: true);
@@ -29,6 +33,7 @@ Fixture makeFixture({
   DateTime Function()? clock,
 }) {
   final dir = Directory.systemTemp.createTempSync('health_mcp_test_');
+  var now = fixedNow();
   final store = HealthStore(Directory('${dir.path}/data'));
   final source = FakeGarminSource(
       syntheticDays(endDate: '2026-12-14', days: days, sickFrom: sickFrom));
@@ -36,9 +41,9 @@ Fixture makeFixture({
     store: store,
     source: source,
     koerper: koerper,
-    clock: clock ?? fixedNow,
+    clock: clock ?? () => now,
     autoSyncAfter: autoSyncAfter,
     useIsolate: false,
   );
-  return Fixture(dir, store, source, service);
+  return Fixture(dir, store, source, service, (d) => now = now.add(d));
 }

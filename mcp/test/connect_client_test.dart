@@ -225,6 +225,76 @@ void main() {
           throwsA(isA<GarminAuthException>().having((e) => e.isServerError, 'server', isTrue)));
     });
 
+    test('requests are spaced out, never sent back to back', () async {
+      final waits = <Duration>[];
+      var requests = 0;
+      final c = GarminConnectClient(
+        store: MemoryTokenStore(_tokens),
+        httpClient: fakeGarmin(days, override: (_) {
+          requests++;
+          return null;
+        }),
+        retryDelay: (d) async => waits.add(d),
+        clock: () => DateTime(2026, 12, 14, 9), // frozen: every gap is the full spacing
+      );
+      await c.fetchRange('2026-12-13', '2026-12-14');
+      expect(requests, greaterThan(10));
+      expect(waits, hasLength(requests - 1));
+      expect(waits, everyElement(const Duration(milliseconds: 250)));
+    });
+
+    test('a short Retry-After is waited out, a long one aborts without retrying', () async {
+      Future<(List<Duration>, int, Object?)> run(String retryAfter) async {
+        final waits = <Duration>[];
+        var sleepCalls = 0;
+        final c = GarminConnectClient(
+          store: MemoryTokenStore(_tokens),
+          httpClient: fakeGarmin(days, override: (r) {
+            if (!r.url.path.startsWith('/wellness-service/wellness/dailySleepData')) return null;
+            sleepCalls++;
+            return http.Response('', 429, headers: {'retry-after': retryAfter});
+          }),
+          retryDelay: (d) async => waits.add(d),
+          clock: () => DateTime(2026, 12, 14, 9),
+          requestSpacing: Duration.zero,
+        );
+        Object? err;
+        try {
+          await c.fetchRange('2026-12-14', '2026-12-14');
+        } catch (e) {
+          err = e;
+        }
+        return (waits, sleepCalls, err);
+      }
+
+      final (shortWaits, shortCalls, shortErr) = await run('3');
+      expect(shortWaits, [const Duration(seconds: 3), const Duration(seconds: 3)]);
+      expect(shortCalls, 3); // first try + 2 retries
+      expect(shortErr, isA<GarminAuthException>());
+
+      final (longWaits, longCalls, longErr) = await run('120');
+      expect(longWaits, isEmpty);
+      expect(longCalls, 1);
+      expect(longErr, isA<GarminAuthException>().having((e) => e.isRateLimit, 'rate limit', isTrue));
+    });
+
+    test('a 503 with a long Retry-After stops the sync like a rate limit', () async {
+      var calls = 0;
+      final c = GarminConnectClient(
+        store: MemoryTokenStore(_tokens),
+        httpClient: fakeGarmin(days, override: (r) {
+          if (!r.url.path.startsWith('/hrv-service/')) return null;
+          calls++;
+          return http.Response('', 503, headers: {'retry-after': '3600'});
+        }),
+        retryDelay: (_) async {},
+        clock: () => DateTime(2026, 12, 14, 9),
+      );
+      await expectLater(c.fetchRange('2026-12-14', '2026-12-14'),
+          throwsA(isA<GarminAuthException>().having((e) => e.isRateLimit, 'rate limit', isTrue)));
+      expect(calls, 1);
+    });
+
     test('not signed in', () async {
       await expectLater(client(fakeGarmin(days), MemoryTokenStore()).fetchRange('2026-12-14', '2026-12-14'),
           throwsA(isA<GarminAuthException>()));

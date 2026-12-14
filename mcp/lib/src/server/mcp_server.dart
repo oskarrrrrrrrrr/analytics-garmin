@@ -138,16 +138,20 @@ base class HealthMcpServer extends MCPServer with ToolsSupport, ResourcesSupport
         name: 'sync_now',
         description: 'Pull fresh data from Garmin Connect into the local cache and '
             're-evaluate. Without days: from two days before the newest cached day. '
-            'Refuses to run more than once every 2 minutes unless force=true.',
+            'Runs at most once every 30 minutes; force=true shortens that to 10 '
+            'minutes (hard floor) and limits the window to 14 days.',
         inputSchema: ObjectSchema(properties: {
-          'days': IntegerSchema(description: 'Re-fetch this many days (1-90)', minimum: 1, maximum: 90),
-          'force': BooleanSchema(description: 'Ignore the 2-minute guard'),
+          'days': IntegerSchema(
+              description: 'Re-fetch this many days (1-90; 1-14 with force)', minimum: 1, maximum: 90),
+          'force': BooleanSchema(description: 'Use the 10-minute floor instead of 30 minutes'),
         }),
         annotations: ToolAnnotations(
             readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true),
       ),
       (r) => _run(() => service.sync(
-          days: r.arguments?['days'] as int?, force: r.arguments?['force'] == true)),
+          days: r.arguments?['days'] as int?,
+          force: r.arguments?['force'] == true,
+          fromMcp: true)),
     );
     registerTool(
       Tool(

@@ -11,7 +11,7 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show SocketException;
+import 'dart:io' show HttpDate, SocketException;
 
 import 'package:http/http.dart' as http;
 import 'package:openstrap_analytics/garmin.dart';
@@ -137,6 +137,7 @@ class GarminConnectClient implements GarminSource {
     http.Client? httpClient,
     Future<void> Function(Duration)? retryDelay,
     DateTime Function()? clock,
+    this.requestSpacing = const Duration(milliseconds: 250),
   })  : _store = store,
         _http = httpClient ?? http.Client(),
         _retryDelay = retryDelay ?? _defaultDelay,
@@ -163,6 +164,14 @@ class GarminConnectClient implements GarminSource {
   ];
   static const _timeout = Duration(seconds: 25);
   static const _maxRetries = 2;
+
+  /// Longest Retry-After the client waits out; a longer one aborts the sync.
+  static const maxRetryAfter = Duration(seconds: 10);
+
+  /// Minimum gap between two Connect API requests, so a long sync trickles
+  /// instead of bursting hundreds of requests at Garmin.
+  final Duration requestSpacing;
+  DateTime? _lastApiRequest;
 
   final GarminTokenStore _store;
   final http.Client _http;
@@ -547,10 +556,37 @@ class GarminConnectClient implements GarminSource {
     return GarminAuthException('Connection error talking to $context.');
   }
 
-  Duration _retryWait(http.Response? res, int attempt) {
-    final secs = int.tryParse(res?.headers['retry-after']?.trim() ?? '');
-    if (secs != null && secs > 0) return Duration(seconds: secs.clamp(1, 10));
+  /// How long to wait before retrying, or null when Garmin asks for more than
+  /// [maxRetryAfter] (the caller then gives up instead of retrying).
+  Duration? _retryWait(http.Response? res, int attempt) {
+    final header = res?.headers['retry-after']?.trim();
+    if (header != null && header.isNotEmpty) {
+      Duration? asked;
+      final secs = int.tryParse(header);
+      if (secs != null) {
+        asked = Duration(seconds: secs);
+      } else {
+        try {
+          asked = HttpDate.parse(header).difference(_now().toUtc());
+        } on FormatException {
+          asked = null;
+        }
+      }
+      if (asked != null) {
+        if (asked > maxRetryAfter) return null;
+        return asked < const Duration(seconds: 1) ? const Duration(seconds: 1) : asked;
+      }
+    }
     return Duration(milliseconds: 1200 * (attempt + 1));
+  }
+
+  Future<void> _spaceRequests() async {
+    final last = _lastApiRequest;
+    if (last != null && requestSpacing > Duration.zero) {
+      final gap = requestSpacing - _now().difference(last);
+      if (gap > Duration.zero) await _retryDelay(gap);
+    }
+    _lastApiRequest = _now();
   }
 
   Future<dynamic> _apiGet(String path,
@@ -562,6 +598,7 @@ class GarminConnectClient implements GarminSource {
     if (allowRefresh && cur.isExpiringSoon(_now())) await _refresh();
 
     for (var attempt = 0; attempt <= _maxRetries; attempt++) {
+      await _spaceRequests();
       final active = _tokens!;
       final uri = Uri.parse('$_connectApi$path').replace(queryParameters: query);
       final http.Response res;
@@ -575,7 +612,7 @@ class GarminConnectClient implements GarminSource {
             .timeout(_timeout);
       } on TimeoutException catch (e) {
         if (attempt < _maxRetries) {
-          await _retryDelay(_retryWait(null, attempt));
+          await _retryDelay(_retryWait(null, attempt)!);
           continue;
         }
         throw _mapTransportError(e);
@@ -594,8 +631,9 @@ class GarminConnectClient implements GarminSource {
             statusCode: code);
       }
       if (code == 429) {
-        if (attempt < _maxRetries) {
-          await _retryDelay(_retryWait(res, attempt));
+        final wait = _retryWait(res, attempt);
+        if (wait != null && attempt < _maxRetries) {
+          await _retryDelay(wait);
           continue;
         }
         throw const GarminAuthException(
@@ -604,8 +642,17 @@ class GarminConnectClient implements GarminSource {
             isRateLimit: true);
       }
       if (code == 500 || code == 502 || code == 503 || code == 504) {
+        final wait = _retryWait(res, attempt);
+        if (wait == null) {
+          // Garmin asked for a long pause: stop the whole sync, like a 429.
+          throw GarminAuthException(
+              'Garmin asked to retry later (HTTP $code, Retry-After '
+              '${res.headers['retry-after']}). Try again in a few minutes.',
+              statusCode: code,
+              isRateLimit: true);
+        }
         if (attempt < _maxRetries) {
-          await _retryDelay(_retryWait(res, attempt));
+          await _retryDelay(wait);
           continue;
         }
         throw GarminAuthException('Garmin server unavailable (HTTP $code).',
