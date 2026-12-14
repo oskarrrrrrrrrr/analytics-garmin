@@ -170,6 +170,47 @@ void main() {
     });
   });
 
+  group('chance baseline', () {
+    Participant sick(int onset) => Participant(
+        id: 's', nights: _flat(200, 60), onsets: [onset], healthy: false);
+
+    test('always-alerting detector has zero lift', () {
+      final all = {for (var d = 1000; d < 1200; d++) d};
+      final c = chanceBaseline([sick(1100)], _FixedDetector(all),
+          permutations: 50, bootstrap: 100);
+      expect(c.episodes, 1);
+      expect(c.observed, 1);
+      expect(c.chance, 1);
+      expect(c.lift, 0);
+    });
+
+    test('alert only near onset has lift 1, deterministic', () {
+      final c = chanceBaseline([sick(1100)], _FixedDetector({1098}),
+          permutations: 50, bootstrap: 100);
+      expect(c.lift, 1);
+      expect(c.leadDays, [2]);
+      final again = chanceBaseline([sick(1100)], _FixedDetector({1098}),
+          permutations: 50, bootstrap: 100);
+      expect(again.chance, c.chance);
+    });
+
+    test('fresh mode ignores a run that began before the window', () {
+      // Run 1090..1095 starts before the window [1093, 1103].
+      final run = {for (var d = 1090; d <= 1095; d++) d};
+      final any = chanceBaseline([sick(1100)], _FixedDetector(run),
+          permutations: 20, bootstrap: 20);
+      final fresh = chanceBaseline([sick(1100)], _FixedDetector(run),
+          fresh: true, permutations: 20, bootstrap: 20);
+      expect(any.leadDays, [7]);
+      expect(fresh.observed, 0);
+      // A second run starting inside the window counts in fresh mode.
+      final fresh2 = chanceBaseline(
+          [sick(1100)], _FixedDetector({...run, 1099}),
+          fresh: true, permutations: 20, bootstrap: 20);
+      expect(fresh2.leadDays, [1]);
+    });
+  });
+
   group('synthetic end-to-end', () {
     test('reference detector finds most synthetic illnesses', () {
       final cohort = syntheticCohort();

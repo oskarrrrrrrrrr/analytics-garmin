@@ -102,6 +102,30 @@ void _report(List<Participant> ps, Map<String, String> opts) {
     _printResult(r);
   }
 
+  final perms = int.tryParse(opts['permutations'] ?? '') ?? 1000;
+  stdout.writeln('\n## chance baseline ($perms random 11-day windows per '
+      'episode, same participant, outside illness windows, seed 42)');
+  stdout.writeln('| detector | alert | lead metric | episodes | observed hit '
+      'rate | chance | lift [95 % CI] | p (perm.) | median lead | lead ≥1 d |');
+  stdout.writeln('|---|---|---|---|---|---|---|---|---|---|');
+  for (final (label, params) in [
+    ('default', def),
+    ('recommended', recommendedParams),
+  ]) {
+    for (final level in [AlertLevel.yellow, AlertLevel.red]) {
+      for (final fresh in [false, true]) {
+        final c = chanceBaseline(withNights, ReferenceHrDetector(params),
+            alertAt: level, fresh: fresh, permutations: perms);
+        stdout.writeln('| $label ${params.label} | ${level.name} '
+            '| ${fresh ? 'fresh run' : 'any alert'} | ${c.episodes} '
+            '| ${pct(c.observed)} | ${pct(c.chance)} '
+            '| ${fmt(c.lift * 100, 0)} pp [${fmt(c.ciLow * 100, 0)}, '
+            '${fmt(c.ciHigh * 100, 0)}] | ${fmt(c.pValue, 3)} '
+            '| ${fmt(c.medianLead, 1)} | ${pct(c.shareLeadAtLeast(1))} |');
+      }
+    }
+  }
+
   if (opts['sweep'] == 'true') {
     stdout.writeln('\n## sweep (reference RHR detector)');
     stdout.writeln('| alert | zYellow | k | h | evaluable | hit rate | '

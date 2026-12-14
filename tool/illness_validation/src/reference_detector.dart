@@ -52,6 +52,9 @@ class ReferenceParams {
       'h=${cusumH.toStringAsFixed(0)}';
 }
 
+/// Thresholds recommended by the Stanford sweep (docs/KOERPER-CHECK-VALIDATION.md).
+const recommendedParams = ReferenceParams(zYellow: 2.5, cusumK: 0.25, cusumH: 5);
+
 double median(List<double> xs) {
   final s = [...xs]..sort();
   final n = s.length;
