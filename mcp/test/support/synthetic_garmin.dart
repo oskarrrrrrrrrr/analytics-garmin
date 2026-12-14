@@ -101,6 +101,9 @@ List<SyntheticDay> syntheticDays({
         'beginTimestamp': begin,
         'duration': 2700.0,
         'activityType': {'typeKey': 'running'},
+        // Garmin auto-names activities after the place: must never leave the
+        // client (see the privacy tests).
+        'activityName': 'Sampletown Running',
         'calories': 520.0,
         'distance': 8100.0,
         'averageHR': 148.0,

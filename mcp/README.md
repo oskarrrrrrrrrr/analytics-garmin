@@ -23,7 +23,7 @@ Körper-Check). It is written in Dart on the official
 | Tool | What it returns |
 | --- | --- |
 | `get_today` | Recovery score with confidence and drivers, last night's sleep, strain target, Body Battery, stress, HRV, vitals, flags, Körper-Check light. Syncs first when the cache is older than an hour. |
-| `get_koerper_check(date?)` | Körper-Check illness early warning for one night (green / yellow / red, reasons, confounders). Without the engine it returns `available: false` plus the illness signals analytics already has (RHR CUSUM, anomaly, temperature). |
+| `get_koerper_check(date?)` | Körper-Check illness early warning for one night (green / yellow / red, reasons, confounders). Engine: openstrap_analytics `koerperCheck`. |
 | `get_trend(metric, days=30)` | Stats (mean, median, min, max, last 7 vs. previous) plus a daily series. Above 62 days the series is weekly means. Metrics: `readiness hrv rhr resp_rate skin_temp spo2 sleep_hours sleep_performance sleep_efficiency deep_min rem_min sleep_score strain trimp ctl atl tsb body_battery_max body_battery_min body_battery_charge stress steps training_readiness`. |
 | `get_sleep(days=7)` | Sleep per night: duration, bed and wake time, stages, efficiency, need, debt, Garmin score. |
 | `get_workouts(days=14)` | Workouts: sport, start, duration, distance, HR, TRIMP, HR zones. |
@@ -157,31 +157,28 @@ For running it on a remote host (Oracle Cloud Always Free), see
 
 ## Körper-Check
 
-The Körper-Check engine (`koerperCheck` in
-`lib/src/garmin/koerper_check.dart`) is on branch `ps/koerper-check-engine`
-and not merged yet. The server reaches it only through the
-`KoerperCheckEngine` interface in `lib/src/service/koerper_hook.dart`. Until
-the engine is merged, `defaultKoerperCheckEngine()` returns `null`, and
-`get_koerper_check` falls back to the signals analytics already has.
+`get_koerper_check` and the `koerper_check` light in `get_today` come from the
+Körper-Check engine in openstrap_analytics (`koerperCheck`,
+`lib/src/garmin/koerper_check.dart`). It is active by default; nothing needs
+to be switched on.
 
-Once the engine is merged into the branch this package builds against:
-
-```sh
-git apply mcp/patches/koerper-check-engine.patch   # from the repo root
-cd mcp && dart analyze && dart test
-```
-
-The patch does three things:
-
-- It adds `GarminKoerperCheckEngine`, which maps cached days onto
+- The server reaches it only through the `KoerperCheckEngine` interface in
+  `lib/src/service/koerper_hook.dart`.
+  `defaultKoerperCheckEngine()` returns `GarminKoerperCheckEngine`
+  (`lib/src/service/koerper_engine_garmin.dart`), which maps cached days onto
   `KoerperNight.fromGarminDay` and fills in the overnight Body Battery charge
   and sleep stress from the sleep payload.
-- It makes the adapter the default engine.
-- It adds a test: a healthy history is green, and an illness drift is red in
-  both `get_koerper_check` and `get_today`.
+- The answer is trimmed for chat: light (and raw light when damped),
+  confidence, score, signals available, reasons, signals outside their range,
+  signals still learning, confounders and likely cause.
+- It needs about 30 nights of history before its baselines are ready; until
+  then signals show up as `learning`.
+- Without an engine (`null`), `get_koerper_check` falls back to
+  `available: false` plus the illness signals analytics has anyway (RHR
+  CUSUM, anomaly, temperature).
 
-The patch has been checked against a merge of `ps/koerper-check-engine`, with
-analysis clean and all tests passing.
+`test/koerper_engine_test.dart` checks that a healthy history is green and an
+illness drift is red in both `get_koerper_check` and `get_today`.
 
 ## Garmin login, headless
 

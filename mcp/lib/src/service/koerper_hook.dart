@@ -1,18 +1,14 @@
 // Hook for the Körper-Check illness early warning.
 //
-// The engine (`koerperCheck` / `koerperCheckHistory` in
-// lib/src/garmin/koerper_check.dart) lives on branch `ps/koerper-check-engine`
-// and is not merged yet. The server talks to it only through
-// [KoerperCheckEngine]; until the engine exists, [defaultKoerperCheckEngine]
-// returns null and `get_koerper_check` answers with `available: false` plus
-// the illness signals analytics already has (RHR CUSUM, multivariate anomaly,
-// temperature flag).
-//
-// Activating it once the engine is merged is a small adapter plus a one-line
-// change here, kept as a ready patch in mcp/patches/koerper-check-engine.patch
-// (see mcp/README.md, "Körper-Check").
+// The server talks to the engine (`koerperCheck` in openstrap_analytics,
+// lib/src/garmin/koerper_check.dart) only through [KoerperCheckEngine]. The
+// default is [GarminKoerperCheckEngine] (koerper_engine_garmin.dart). With no
+// engine (null, e.g. in tests), `get_koerper_check` answers with
+// `available: false` plus the illness signals analytics has anyway (RHR
+// CUSUM, multivariate anomaly, temperature flag).
 
 import '../store/day_record.dart';
+import 'koerper_engine_garmin.dart';
 
 abstract class KoerperCheckEngine {
   /// Short engine id shown in the tool output.
@@ -25,6 +21,5 @@ abstract class KoerperCheckEngine {
   Map<String, Object?>? check(List<DayRecord> history, {String? date});
 }
 
-/// The engine the server uses by default. Null until the Körper-Check engine
-/// is merged into openstrap_analytics; the patch replaces this body.
-KoerperCheckEngine? defaultKoerperCheckEngine() => null;
+/// The engine the server uses by default.
+KoerperCheckEngine? defaultKoerperCheckEngine() => const GarminKoerperCheckEngine();
