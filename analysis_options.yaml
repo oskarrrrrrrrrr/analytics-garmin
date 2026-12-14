@@ -1,0 +1,7 @@
+# The analytics library itself uses the analyzer defaults. The only setting
+# here keeps the MCP server package (mcp/, its own pubspec and lints, needs
+# `dart pub get` inside mcp/) out of the library's analysis; CI analyzes it in
+# its own job.
+analyzer:
+  exclude:
+    - mcp/**
