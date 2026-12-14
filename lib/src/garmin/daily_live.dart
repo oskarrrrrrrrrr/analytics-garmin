@@ -328,15 +328,25 @@ GarminIntradaySnapshot evaluateGarminToday(
   // 1. Core nocturnal & waking HR streams.
   final wakingHr = buildGarminWakingHr(today);
   final noctRhr = garminNocturnalRhr(today);
-  final effRhr = noctRhr.value?.low30Mean ?? today.restingHr;
+  final effRhr = _finiteInRange(
+    noctRhr.value?.low30Mean ?? today.restingHr,
+    25.0,
+    160.0,
+  );
+  final effResp = _finiteInRange(today.respRate, 4.0, 60.0);
   final dip = garminHrDip(today);
 
   // 2. Overnight HRV (nightly summary or median of 5-min overnight curve).
+  final hrvByTs = <int, double>{};
+  for (final s in today.hrv5MinSeries) {
+    if (s.value.isFinite && s.value >= 1.0 && s.value <= 350.0) {
+      hrvByTs[s.tsMs] = s.value;
+    }
+  }
   final hrvCurve = <GarminTimedValue>[
-    for (final s in today.hrv5MinSeries)
-      if (s.value.isFinite && s.value > 0) s,
+    for (final e in hrvByTs.entries) GarminTimedValue(e.key, e.value),
   ]..sort((a, b) => a.tsMs.compareTo(b.tsMs));
-  double? rmssd = today.hrvNightlyMs;
+  double? rmssd = _finiteInRange(today.hrvNightlyMs, 1.0, 350.0);
   if (rmssd == null && hrvCurve.isNotEmpty) {
     rmssd = median([for (final s in hrvCurve) s.value]);
   }
@@ -347,13 +357,20 @@ GarminIntradaySnapshot evaluateGarminToday(
   if (today.skinTempSeriesC.isNotEmpty) {
     final samples = [
       for (final s in today.skinTempSeriesC)
-        if (s.value.isFinite) AdcSample(s.tsMs.toDouble(), s.value * 100.0),
+        if (s.value.isFinite && s.value >= 20.0 && s.value <= 45.0)
+          AdcSample(s.tsMs.toDouble(), s.value * 100.0),
     ];
-    settledTemp = nightlySkinTemp(
-      samples,
-      deviceFamily: kGarminDeviceFamily,
-      minSamples: 12,
-    );
+    settledTemp = samples.isNotEmpty
+        ? nightlySkinTemp(
+            samples,
+            deviceFamily: kGarminDeviceFamily,
+            minSamples: 12,
+          )
+        : const Metric<SettledSkinTemp>.absent(
+            tier: Tier.relative,
+            inputs_used: ['garmin_skin_temp_series'],
+            note: 'no physiologically valid skin-temperature samples supplied',
+          );
   } else {
     settledTemp = const Metric<SettledSkinTemp>.absent(
       tier: Tier.relative,
@@ -367,8 +384,7 @@ GarminIntradaySnapshot evaluateGarminToday(
     <ReadinessInput>[
       hrvInput(lnRmssd, _tail(baselines.priorLnRmssds, readinessBaselineDays)),
       rhrInput(effRhr, _tail(baselines.priorRhrs, readinessBaselineDays)),
-      respInput(
-          today.respRate, _tail(baselines.priorResps, readinessBaselineDays)),
+      respInput(effResp, _tail(baselines.priorResps, readinessBaselineDays)),
       tempInput(
         settledTemp.value?.mean,
         _tail(baselines.priorSettledTemps, readinessBaselineDays),
@@ -380,10 +396,10 @@ GarminIntradaySnapshot evaluateGarminToday(
 
   final lnReadinessMetric = lnRmssd != null
       ? readinessLnRmssd(
-          [...baselines.priorLnRmssds, lnRmssd],
+          [..._tail(baselines.priorLnRmssds, 14), lnRmssd],
           dates: baselines.priorLnRmssdDates.length ==
                   baselines.priorLnRmssds.length
-              ? [...baselines.priorLnRmssdDates, today.date]
+              ? [..._tailStr(baselines.priorLnRmssdDates, 14), today.date]
               : null,
         )
       : const Metric<ReadinessLnRmssd>.absent(
@@ -518,10 +534,10 @@ GarminIntradaySnapshot evaluateGarminToday(
   GarminDailyHrStats? hrStats;
   final allRawHr = <GarminTimedValue>[
     for (final s in today.hrSeries)
-      if (s.value.isFinite && s.value > 0) s,
+      if (s.value.isFinite && s.value >= 25.0 && s.value <= 240.0) s,
     for (final w in today.workouts)
       for (final s in w.hrSeries)
-        if (s.value.isFinite && s.value > 0) s,
+        if (s.value.isFinite && s.value >= 25.0 && s.value <= 240.0) s,
   ]..sort((a, b) => a.tsMs.compareTo(b.tsMs));
   if (allRawHr.isNotEmpty && wakingHr.hrPerMin.isNotEmpty) {
     var minBpm = allRawHr.first.value;
@@ -679,7 +695,7 @@ GarminIntradaySnapshot evaluateGarminToday(
     date: today.date,
     rhr: effRhr,
     rmssd: rmssd,
-    respRate: today.respRate,
+    respRate: effResp,
     skinTempDeltaC: today.skinTempDeltaC,
     spo2Avg: today.spo2Avg,
     stressAvg: today.stressAvg,
@@ -713,6 +729,12 @@ GarminIntradaySnapshot evaluateGarminToday(
 
 List<double> _tail(List<double> xs, int n) =>
     xs.length > n ? xs.sublist(xs.length - n) : xs;
+
+List<String> _tailStr(List<String> xs, int n) =>
+    xs.length > n ? xs.sublist(xs.length - n) : xs;
+
+double? _finiteInRange(double? v, double min, double max) =>
+    (v != null && v.isFinite && v >= min && v <= max) ? v : null;
 
 double? _wakeMinOfDay(GarminSleepInput? sleep) {
   if (sleep == null || sleep.endMs == null) return null;

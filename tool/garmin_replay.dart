@@ -15,12 +15,18 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:openstrap_analytics/garmin.dart';
 import 'package:openstrap_analytics/onehz.dart' show Sex;
 
 void main(List<String> args) {
   final opts = _parseArgs(args);
+  if (opts['bench'] != null) {
+    final benchDays = int.tryParse(opts['bench']!) ?? 365;
+    _runBenchmark(benchDays.clamp(30, 3650));
+    return;
+  }
   if (opts['help'] == 'true' ||
       (opts['gdpr'] == null &&
           opts['connect-dir'] == null &&
@@ -345,12 +351,88 @@ Map<String, String> _parseArgs(List<String> args) {
   return out;
 }
 
+void _runBenchmark(int numDays) {
+  const profile = GarminProfile(
+    sex: Sex.male,
+    maxHr: 192,
+    age: 28,
+    weightKg: 78,
+    heightCm: 182,
+  );
+  final start = DateTime.utc(2024, 1, 1);
+  final days = <GarminDayInput>[];
+  for (var i = 0; i < numDays; i++) {
+    // Include realistic 3-day wear gap every 90 days.
+    if (i % 90 >= 87) continue;
+    final dt = start.add(Duration(days: i));
+    final dateStr =
+        '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+    final phase = math.sin(i * 0.25);
+    final sleepStart =
+        DateTime.utc(dt.year, dt.month, dt.day).subtract(const Duration(hours: 1));
+    final sleepStartMs = sleepStart.millisecondsSinceEpoch;
+    final sleepEndMs = sleepStartMs + 27000 * 1000;
+    final hrSeries = <GarminTimedValue>[
+      for (var m = 0; m < 450; m += 2)
+        GarminTimedValue(sleepStartMs + m * 60000, 52.0 + phase * 2.0),
+      for (var m = 0; m < 720; m += 2)
+        GarminTimedValue(sleepEndMs + m * 60000, 76.0 + (m % 8)),
+    ];
+    days.add(GarminDayInput(
+      date: dateStr,
+      restingHr: 52.0 + phase * 2.0,
+      hrvNightlyMs: 65.0 - phase * 7.0,
+      hrSeries: hrSeries,
+      respRate: 14.0 + phase * 0.4,
+      steps: 9000 + (i % 5) * 1200,
+      sleep: GarminSleepInput(
+        startMs: sleepStartMs,
+        endMs: sleepEndMs,
+        deepSec: 5400,
+        lightSec: 15600,
+        remSec: 6000,
+        awakeSec: 1200,
+        utcOffsetMinutes: dt.month >= 4 && dt.month <= 10 ? 120 : 60,
+      ),
+    ));
+  }
+
+  final rssBefore = ProcessInfo.currentRss;
+  final sw = Stopwatch()..start();
+  final report = evaluateGarminHistory(days, profile: profile);
+  final historyMs = sw.elapsedMilliseconds;
+
+  sw.reset();
+  final todaySnap = evaluateGarminToday(
+    days.last,
+    baselines: report.baselinesBeforeLastDay,
+    profile: profile,
+  );
+  final todayMs = sw.elapsedMilliseconds;
+  final rssAfter = ProcessInfo.currentRss;
+
+  stdout.writeln('=== GARMIN ANALYTICS BENCHMARK ($numDays calendar days -> ${days.length} observed) ===');
+  stdout.writeln('evaluateGarminHistory : ${historyMs} ms');
+  stdout.writeln('evaluateGarminToday   : ${todayMs} ms');
+  stdout.writeln(
+    'Rollups               : ${report.monthlySummaries.length} months, '
+    '${report.yearlySummaries.length} years | '
+    'latest readiness=${todaySnap.readiness.value?.score.toStringAsFixed(1) ?? '—'}',
+  );
+  stdout.writeln(
+    'Process RSS           : ${(rssBefore / 1048576).toStringAsFixed(1)} MB -> '
+    '${(rssAfter / 1048576).toStringAsFixed(1)} MB '
+    '(+${((rssAfter - rssBefore) / 1048576).toStringAsFixed(1)} MB)',
+  );
+}
+
 void _printUsage() {
   stdout.writeln(
     'Usage:\n'
     '  dart run tool/garmin_replay.dart --gdpr <export-dir> [options]\n'
     '  dart run tool/garmin_replay.dart --connect-dir <json-dir> [options]\n'
-    '  dart run tool/garmin_replay.dart --intervals <wellness.json> [options]\n\n'
+    '  dart run tool/garmin_replay.dart --intervals <wellness.json> [options]\n'
+    '  dart run tool/garmin_replay.dart --bench <days>   Synthetic perf check (e.g. 365 or 1095)\n\n'
     'Options:\n'
     '  --sex male|female   Biological sex for Banister TRIMP / Keytel\n'
     '  --max-hr <bpm>      Manual HRmax (else Tanaka from --age)\n'

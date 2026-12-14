@@ -133,7 +133,7 @@ GarminWakingHrSeries buildGarminWakingHr(
   final workoutCounts = <int, int>{};
   for (final w in day.workouts) {
     for (final s in w.hrSeries) {
-      if (!s.value.isFinite || s.value <= 0) continue;
+      if (!_isValidHr(s.value)) continue;
       if (inSleep(s.tsMs)) continue;
       final bucket = s.tsMs ~/ 60000;
       workoutSums[bucket] = (workoutSums[bucket] ?? 0.0) + s.value;
@@ -142,12 +142,18 @@ GarminWakingHrSeries buildGarminWakingHr(
   }
 
   // Step 2: accumulate daily monitoring HR into 1-minute buckets, without
-  // overwriting higher-resolution workout buckets.
+  // overwriting higher-resolution workout buckets. Deduplicate by timestamp so
+  // repeated samples never collapse cadence estimation to 0 s.
   final dailySums = <int, double>{};
   final dailyCounts = <int, int>{};
+  final dailyByTs = <int, double>{};
+  for (final s in day.hrSeries) {
+    if (_isValidHr(s.value) && !inSleep(s.tsMs)) {
+      dailyByTs[s.tsMs] = s.value;
+    }
+  }
   final validDaily = <GarminTimedValue>[
-    for (final s in day.hrSeries)
-      if (s.value.isFinite && s.value > 0 && !inSleep(s.tsMs)) s,
+    for (final e in dailyByTs.entries) GarminTimedValue(e.key, e.value),
   ]..sort((a, b) => a.tsMs.compareTo(b.tsMs));
 
   for (var i = 0; i < validDaily.length; i++) {
@@ -215,13 +221,14 @@ Metric<NocturnalRhr> garminNocturnalRhr(GarminDayInput day) {
       note: 'need sleep window and nocturnal HR stream for lowest-30-min RHR',
     );
   }
+  final nightByTs = <int, double>{};
+  for (final s in day.hrSeries) {
+    if (s.tsMs >= sleepStart && s.tsMs <= sleepEnd && _isValidHr(s.value)) {
+      nightByTs[s.tsMs] = s.value;
+    }
+  }
   final night = <GarminTimedValue>[
-    for (final s in day.hrSeries)
-      if (s.tsMs >= sleepStart &&
-          s.tsMs <= sleepEnd &&
-          s.value.isFinite &&
-          s.value > 0)
-        s,
+    for (final e in nightByTs.entries) GarminTimedValue(e.key, e.value),
   ]..sort((a, b) => a.tsMs.compareTo(b.tsMs));
   if (night.isEmpty) {
     return const Metric<NocturnalRhr>.absent(
@@ -253,9 +260,12 @@ Metric<HrDip> garminHrDip(GarminDayInput day) {
   }
   final dayHr = <double>[];
   final nightHr = <double>[];
+  final byTs = <int, double>{};
+  for (final s in day.hrSeries) {
+    if (_isValidHr(s.value)) byTs[s.tsMs] = s.value;
+  }
   final sorted = <GarminTimedValue>[
-    for (final s in day.hrSeries)
-      if (s.value.isFinite && s.value > 0) s,
+    for (final e in byTs.entries) GarminTimedValue(e.key, e.value),
   ]..sort((a, b) => a.tsMs.compareTo(b.tsMs));
 
   for (final s in sorted) {
@@ -287,24 +297,33 @@ GarminWorkoutSummary evaluateGarminWorkout(
   required GarminProfile profile,
   required double? restingHr,
 }) {
+  final hrByTs = <int, double>{};
+  for (final s in workout.hrSeries) {
+    if (_isValidHr(s.value)) hrByTs[s.tsMs] = s.value;
+  }
   final validHr = <GarminTimedValue>[
-    for (final s in workout.hrSeries)
-      if (s.value.isFinite && s.value > 0) s,
+    for (final e in hrByTs.entries) GarminTimedValue(e.key, e.value),
   ]..sort((a, b) => a.tsMs.compareTo(b.tsMs));
 
-  final durationMin =
+  final rawDurationMin =
       workout.endMs > workout.startMs ? (workout.endMs - workout.startMs) / 60000.0 : 0.0;
+  final durationMin =
+      (rawDurationMin.isFinite && rawDurationMin > 0) ? rawDurationMin : 0.0;
+  final fallbackAvg =
+      (workout.avgHr != null && _isValidHr(workout.avgHr!)) ? workout.avgHr : null;
+  final fallbackMax =
+      (workout.maxHr != null && _isValidHr(workout.maxHr!)) ? workout.maxHr : null;
   final avgHr = validHr.isNotEmpty
       ? validHr.fold<double>(0.0, (a, b) => a + b.value) / validHr.length
-      : workout.avgHr;
+      : fallbackAvg;
   final streamPeak = validHr.isNotEmpty
       ? validHr.fold<double>(0.0, (a, b) => b.value > a ? b.value : a)
       : null;
   // Prefer max(streamPeak, workout.maxHr) so a sparser stream (e.g. 5 s) does
   // not underreport a real sprint peak recorded on the watch.
-  final peakHr = (streamPeak != null && workout.maxHr != null)
-      ? (streamPeak > workout.maxHr! ? streamPeak : workout.maxHr!)
-      : (streamPeak ?? workout.maxHr);
+  final peakHr = (streamPeak != null && fallbackMax != null)
+      ? (streamPeak > fallbackMax ? streamPeak : fallbackMax)
+      : (streamPeak ?? fallbackMax);
 
   final maxHr = profile.effectiveMaxHr;
 
@@ -332,13 +351,21 @@ GarminWorkoutSummary evaluateGarminWorkout(
         durs,
         female: profile.sex == Sex.female,
       );
-      trimpMetric = Metric<double>(
-        value: t,
-        confidence: 0.7,
-        tier: Tier.estimate,
-        inputs_used: const ['workout_hr', 'resting_hr', 'max_hr'],
-        note: 'Banister TRIMP from timestamped Garmin workout HR',
-      );
+      if (t.isFinite && t >= 0) {
+        trimpMetric = Metric<double>(
+          value: t,
+          confidence: 0.7,
+          tier: Tier.estimate,
+          inputs_used: const ['workout_hr', 'resting_hr', 'max_hr'],
+          note: 'Banister TRIMP from timestamped Garmin workout HR',
+        );
+      } else {
+        trimpMetric = const Metric<double>.absent(
+          tier: Tier.estimate,
+          inputs_used: ['workout_hr', 'resting_hr', 'max_hr'],
+          note: 'workout TRIMP was non-finite',
+        );
+      }
     }
   } else {
     trimpMetric = const Metric<double>.absent(
@@ -368,9 +395,12 @@ GarminWorkoutSummary evaluateGarminWorkout(
     note: 'no post-workout HR tail supplied',
   );
   if (workout.recoveryHrTail.length >= 5) {
+    final tailByTs = <int, double>{};
+    for (final s in workout.recoveryHrTail) {
+      if (_isValidHr(s.value)) tailByTs[s.tsMs] = s.value;
+    }
     final tail = <GarminTimedValue>[
-      for (final s in workout.recoveryHrTail)
-        if (s.value.isFinite && s.value > 0) s,
+      for (final e in tailByTs.entries) GarminTimedValue(e.key, e.value),
     ]..sort((a, b) => a.tsMs.compareTo(b.tsMs));
     if (tail.length >= 5) {
       hrrMetric = hrRecovery(
@@ -393,8 +423,10 @@ GarminWorkoutSummary evaluateGarminWorkout(
       hrmax: maxHr,
       restingHr: restingHr,
     );
-    estKcal = res.kcal;
-    usedDefaults = res.usedDefaultAnchors;
+    if (res.kcal.isFinite && res.kcal >= 0) {
+      estKcal = res.kcal;
+      usedDefaults = res.usedDefaultAnchors;
+    }
   }
 
   // 5. Optional chest-strap beat-to-beat HRV (e.g. HRM-Pro / Polar H10 in FIT).
@@ -425,3 +457,5 @@ GarminWorkoutSummary evaluateGarminWorkout(
     chestStrapHrv: strapHrv,
   );
 }
+
+bool _isValidHr(double bpm) => bpm.isFinite && bpm >= 25.0 && bpm <= 240.0;

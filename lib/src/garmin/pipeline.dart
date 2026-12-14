@@ -363,8 +363,9 @@ GarminHistoryReport evaluateGarminHistory(
   bool inferWeekendsAsFree = true,
   int readinessBaselineDays = 28,
 }) {
-  // Sort chronologically by ISO date string without mutating caller's list.
-  final days = [...rawDays]..sort((a, b) => a.date.compareTo(b.date));
+  // Deduplicate by valid ISO calendar date and sort chronologically without
+  // mutating the caller's list.
+  final days = _deduplicateAndSortDays(rawDays);
   final n = days.length;
   if (n == 0) {
     return GarminHistoryReport(
@@ -410,24 +411,25 @@ GarminHistoryReport evaluateGarminHistory(
     nocturnalRhrs.add(noctRhr);
     // Prefer lowest-30-min nocturnal RHR when HR stream was supplied, else
     // fall back to Garmin's own restingHr summary.
-    final effRhr = noctRhr.value?.low30Mean ?? d.restingHr;
+    final rawEffRhr = noctRhr.value?.low30Mean ?? d.restingHr;
+    final effRhr = _finiteInRange(rawEffRhr, 25.0, 160.0);
     rhrSeries.add(effRhr);
 
     hrDips.add(garminHrDip(d));
 
     // HRV: prefer Garmin's nightly average, or median of 5-min overnight series.
-    double? rmssd = d.hrvNightlyMs;
+    double? rmssd = _finiteInRange(d.hrvNightlyMs, 1.0, 350.0);
     if (rmssd == null && d.hrv5MinSeries.isNotEmpty) {
       final vals = [
         for (final s in d.hrv5MinSeries)
-          if (s.value.isFinite && s.value > 0) s.value,
+          if (s.value.isFinite && s.value >= 1.0 && s.value <= 350.0) s.value,
       ];
       if (vals.isNotEmpty) rmssd = median(vals);
     }
     rmssdSeries.add(rmssd);
     lnRmssdSeries.add(rmssd != null && rmssd > 0 ? math.log(rmssd) : null);
 
-    respSeries.add(d.respRate);
+    respSeries.add(_finiteInRange(d.respRate, 4.0, 60.0));
 
     // Skin temperature:
     //  - If raw overnight °C samples exist, run `nightlySkinTemp` with
@@ -438,13 +440,20 @@ GarminHistoryReport evaluateGarminHistory(
     if (d.skinTempSeriesC.isNotEmpty) {
       final adcSamples = [
         for (final s in d.skinTempSeriesC)
-          if (s.value.isFinite) AdcSample(s.tsMs.toDouble(), s.value * 100.0),
+          if (s.value.isFinite && s.value >= 20.0 && s.value <= 45.0)
+            AdcSample(s.tsMs.toDouble(), s.value * 100.0),
       ];
-      final st = nightlySkinTemp(
-        adcSamples,
-        deviceFamily: kGarminDeviceFamily,
-        minSamples: 12,
-      );
+      final st = adcSamples.isNotEmpty
+          ? nightlySkinTemp(
+              adcSamples,
+              deviceFamily: kGarminDeviceFamily,
+              minSamples: 12,
+            )
+          : const Metric<SettledSkinTemp>.absent(
+              tier: Tier.relative,
+              inputs_used: ['garmin_skin_temp_series'],
+              note: 'no physiologically valid skin-temperature samples supplied',
+            );
       settledTemps.add(st);
       rawTempCentiCSeries.add(st.value?.mean);
     } else {
@@ -453,11 +462,8 @@ GarminHistoryReport evaluateGarminHistory(
         inputs_used: ['garmin_skin_temp_series'],
         note: 'no overnight skin-temperature sample series supplied',
       ));
-      rawTempCentiCSeries.add(
-        d.skinTempDeltaC != null && d.skinTempDeltaC!.isFinite
-            ? d.skinTempDeltaC! * 100.0
-            : null,
-      );
+      final delta = _finiteInRange(d.skinTempDeltaC, -5.0, 5.0);
+      rawTempCentiCSeries.add(delta != null ? delta * 100.0 : null);
     }
 
     final hyp = garminHypnogramMetrics(d.sleep);
@@ -547,11 +553,13 @@ GarminHistoryReport evaluateGarminHistory(
     );
 
     // 2. Plews lnRMSSD Readiness (includes today as last element when present).
+    // Pass only the trailing 14 prior nights (windowDays = 7) so multi-year
+    // histories stay O(n) with bit-identical output.
     Metric<ReadinessLnRmssd> lnReadinessMetric;
     if (lnRmssd != null) {
       lnReadinessMetric = readinessLnRmssd(
-        [...priorLnRmssds, lnRmssd],
-        dates: [...priorLnRmssdDates, d.date],
+        [..._trailing(priorLnRmssds, 14), lnRmssd],
+        dates: [..._trailingStr(priorLnRmssdDates, 14), d.date],
       );
     } else {
       lnReadinessMetric = const Metric<ReadinessLnRmssd>.absent(
@@ -621,11 +629,23 @@ GarminHistoryReport evaluateGarminHistory(
     }
 
     // 4. CTL / ATL / TSB (Fitness / Fatigue / Form) — calendar-gap aware!
+    // Snapshot prior load state BEFORE mutating for the final day so
+    // `baselinesBeforeLastDay` never double-decays across a pre-today gap.
+    final List<double>? trimpsBeforeLastDay =
+        i == n - 1 ? List<double>.from(dailyTrimpsForLoad) : null;
+    final String? lastTrimpDateBeforeLastDay = (i == n - 1 && lastTrimpDate != null)
+        ? '${lastTrimpDate.year.toString().padLeft(4, '0')}-'
+            '${lastTrimpDate.month.toString().padLeft(2, '0')}-'
+            '${lastTrimpDate.day.toString().padLeft(2, '0')}'
+        : null;
+
     // Pad unobserved calendar gaps with 0.0 rest days so fitness (CTL, 42d)
     // and fatigue (ATL, 7d) decay exponentially across vacations/gaps rather
     // than freezing indefinitely.
     final curDt = DateTime.tryParse(d.date);
-    if (dayTrimpMetric.value != null && dayTrimpMetric.value!.isFinite) {
+    if (dayTrimpMetric.value != null &&
+        dayTrimpMetric.value!.isFinite &&
+        dayTrimpMetric.value! >= 0) {
       if (lastTrimpDate != null && curDt != null) {
         final gapDays = curDt.difference(lastTrimpDate).inDays;
         if (gapDays > 1 && gapDays <= 365) {
@@ -789,10 +809,7 @@ GarminHistoryReport evaluateGarminHistory(
         priorSettledTemps: List<double>.from(priorSettledTemps),
         priorCompositeZs: List<double>.from(priorCompositeZs),
         priorQuietWakingHrrs: List<double>.from(priorQuietHrrs),
-        priorDailyTrimps: List<double>.from(dailyTrimpsForLoad.isNotEmpty &&
-                dayTrimpMetric.value != null
-            ? dailyTrimpsForLoad.sublist(0, dailyTrimpsForLoad.length - 1)
-            : dailyTrimpsForLoad),
+        priorDailyTrimps: trimpsBeforeLastDay ?? const [],
         priorSleepHours: List<double>.from(priorSleepHours),
         priorStrains: List<double>.from(priorStrains),
         typicalWakeMinOfDay:
@@ -802,7 +819,7 @@ GarminHistoryReport evaluateGarminHistory(
             : null,
         baselineSleepNeedSec: baselineNeedSec,
         currentSleepDebtSec: debtSec,
-        lastTrimpDate: n >= 2 ? days[n - 2].date : null,
+        lastTrimpDate: lastTrimpDateBeforeLastDay,
       );
     }
 
@@ -926,6 +943,53 @@ GarminHistoryReport evaluateGarminHistory(
 List<double> _trailing(List<double> xs, int n) =>
     xs.length > n ? xs.sublist(xs.length - n) : xs;
 
+List<String> _trailingStr(List<String> xs, int n) =>
+    xs.length > n ? xs.sublist(xs.length - n) : xs;
+
+double? _finiteInRange(double? v, double min, double max) =>
+    (v != null && v.isFinite && v >= min && v <= max) ? v : null;
+
+List<GarminDayInput> _deduplicateAndSortDays(List<GarminDayInput> rawDays) {
+  final byDate = <String, GarminDayInput>{};
+  for (final d in rawDays) {
+    final s = d.date.trim();
+    if (s.length != 10 || DateTime.tryParse(s) == null) continue;
+    final prev = byDate[s];
+    if (prev == null) {
+      byDate[s] = d;
+    } else {
+      byDate[s] = GarminDayInput(
+        date: s,
+        restingHr: d.restingHr ?? prev.restingHr,
+        hrvNightlyMs: d.hrvNightlyMs ?? prev.hrvNightlyMs,
+        hrv5MinSeries:
+            d.hrv5MinSeries.isNotEmpty ? d.hrv5MinSeries : prev.hrv5MinSeries,
+        hrSeries: d.hrSeries.isNotEmpty ? d.hrSeries : prev.hrSeries,
+        respRate: d.respRate ?? prev.respRate,
+        skinTempDeltaC: d.skinTempDeltaC ?? prev.skinTempDeltaC,
+        skinTempSeriesC: d.skinTempSeriesC.isNotEmpty
+            ? d.skinTempSeriesC
+            : prev.skinTempSeriesC,
+        spo2Avg: d.spo2Avg ?? prev.spo2Avg,
+        garminSleepScore: d.garminSleepScore ?? prev.garminSleepScore,
+        garminTrainingReadiness:
+            d.garminTrainingReadiness ?? prev.garminTrainingReadiness,
+        stressAvg: d.stressAvg ?? prev.stressAvg,
+        bodyBatteryMin: d.bodyBatteryMin ?? prev.bodyBatteryMin,
+        bodyBatteryMax: d.bodyBatteryMax ?? prev.bodyBatteryMax,
+        steps: d.steps ?? prev.steps,
+        sleep: (d.sleep?.effectiveSleepSec ?? 0) > 0 ? d.sleep : prev.sleep,
+        naps: d.naps.isNotEmpty ? d.naps : prev.naps,
+        workouts: d.workouts.isNotEmpty ? d.workouts : prev.workouts,
+        lutealPhase: d.lutealPhase ?? prev.lutealPhase,
+        journalTags: {...prev.journalTags, ...d.journalTags},
+      );
+    }
+  }
+  final keys = byDate.keys.toList()..sort();
+  return [for (final k in keys) byDate[k]!];
+}
+
 List<({String date, CusumDetection detection})> _datedCusum(
   List<String> dates,
   List<double?> values,
@@ -992,13 +1056,17 @@ List<GarminPeriodSummary> _rollupByPrefix(
         sleepEff.add(ev.sleep.value!.efficiency * 100.0);
       }
       if (ev.trainingLoad.value != null) ctls.add(ev.trainingLoad.value!.ctl);
-      if (inp.steps != null) steps.add(inp.steps!.toDouble());
-      if (ev.dailyTrimp.value != null && ev.dailyTrimp.value!.isFinite) {
+      if (inp.steps != null && inp.steps! >= 0) steps.add(inp.steps!.toDouble());
+      if (ev.dailyTrimp.value != null &&
+          ev.dailyTrimp.value!.isFinite &&
+          ev.dailyTrimp.value! >= 0) {
         totalTrimp += ev.dailyTrimp.value!;
       }
       workoutCount += ev.workouts.length;
       for (final w in ev.workouts) {
-        totalWorkoutMin += w.durationMin;
+        if (w.durationMin.isFinite && w.durationMin > 0) {
+          totalWorkoutMin += w.durationMin;
+        }
       }
       if (ev.illness.state.name == 'red') illnessRed++;
       if (ev.anomaly.flagged) anomalyFlagged++;

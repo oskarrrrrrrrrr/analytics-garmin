@@ -113,15 +113,19 @@ Metric<HypnogramMetrics> garminHypnogramMetrics(GarminSleepInput? sleep) {
       note: 'sleep session contains neither stage spans nor positive sleep duration',
     );
   }
-  final awakeS = sleep.awakeSec ?? 0;
-  final tibS = (sleep.startMs != null &&
+  final awakeS = (sleep.awakeSec ?? 0) < 0 ? 0 : (sleep.awakeSec ?? 0);
+  final deepS = (sleep.deepSec ?? 0) < 0 ? 0 : (sleep.deepSec ?? 0);
+  final lightS = (sleep.lightSec ?? 0) < 0 ? 0 : (sleep.lightSec ?? 0);
+  final remS = (sleep.remSec ?? 0) < 0 ? 0 : (sleep.remSec ?? 0);
+  final rawTibS = (sleep.startMs != null &&
           sleep.endMs != null &&
           sleep.endMs! > sleep.startMs!)
       ? ((sleep.endMs! - sleep.startMs!) / 1000.0).round()
       : tstS + awakeS;
-  final deepMin = (sleep.deepSec ?? 0) / 60.0;
-  final lightMin = (sleep.lightSec ?? 0) / 60.0;
-  final remMin = (sleep.remSec ?? 0) / 60.0;
+  final tibS = rawTibS < tstS ? tstS : rawTibS;
+  final deepMin = deepS / 60.0;
+  final lightMin = lightS / 60.0;
+  final remMin = remS / 60.0;
   final eff = tibS > 0 ? (tstS / tibS).clamp(0.0, 1.0) : 1.0;
 
   return Metric<HypnogramMetrics>(
@@ -137,9 +141,9 @@ Metric<HypnogramMetrics> garminHypnogramMetrics(GarminSleepInput? sleep) {
       deepMin: deepMin,
       remMin: remMin,
       lightMin: lightMin,
-      deepPct: tstS > 0 ? (sleep.deepSec ?? 0) / tstS * 100.0 : 0.0,
-      remPct: tstS > 0 ? (sleep.remSec ?? 0) / tstS * 100.0 : 0.0,
-      lightPct: tstS > 0 ? (sleep.lightSec ?? 0) / tstS * 100.0 : 0.0,
+      deepPct: (deepS / tstS * 100.0).clamp(0.0, 100.0),
+      remPct: (remS / tstS * 100.0).clamp(0.0, 100.0),
+      lightPct: (lightS / tstS * 100.0).clamp(0.0, 100.0),
     ),
     confidence: 0.45,
     tier: Tier.estimate,
@@ -294,13 +298,23 @@ GarminSleepLongTerm evaluateGarminSleepLongTerm(
 
 Metric<SriResult> _computeGarminSri(List<GarminDayInput> days) {
   // Find contiguous calendar span covering all days that have bounded sleep.
-  final parsedDates = <({DateTime date, GarminDayInput day})>[];
+  // Deduplicate by calendar date (keep longest sleep session if repeated).
+  final byDate = <DateTime, GarminDayInput>{};
   for (final d in days) {
     final dt = DateTime.tryParse(d.date);
     if (dt != null) {
-      parsedDates.add((date: DateTime.utc(dt.year, dt.month, dt.day), day: d));
+      final key = DateTime.utc(dt.year, dt.month, dt.day);
+      final prev = byDate[key];
+      if (prev == null ||
+          (d.sleep?.effectiveSleepSec ?? 0) >=
+              (prev.sleep?.effectiveSleepSec ?? 0)) {
+        byDate[key] = d;
+      }
     }
   }
+  final parsedDates = [
+    for (final e in byDate.entries) (date: e.key, day: e.value),
+  ];
   if (parsedDates.length < 2) {
     return const Metric<SriResult>.absent(
       tier: Tier.high,
@@ -329,7 +343,11 @@ Metric<SriResult> _computeGarminSri(List<GarminDayInput> days) {
   final originMs = firstDate.millisecondsSinceEpoch;
   for (final entry in parsedDates) {
     final s = entry.day.sleep;
-    if (s == null || s.startMs == null || s.endMs == null || s.endMs! <= s.startMs!) {
+    if (s == null ||
+        s.startMs == null ||
+        s.endMs == null ||
+        s.endMs! <= s.startMs! ||
+        (s.endMs! - s.startMs!) > 86400000) {
       continue;
     }
     final dayIdx = entry.date.difference(firstDate).inDays;
@@ -340,7 +358,7 @@ Metric<SriResult> _computeGarminSri(List<GarminDayInput> days) {
       valid[dayStartEpoch + e] = true;
     }
 
-    final offsetMs = s.utcOffsetMinutes * 60000;
+    final offsetMs = s.utcOffsetMinutes.clamp(-720, 840) * 60000;
     if (s.stages.isNotEmpty) {
       for (final seg in s.stages) {
         if (seg.stage == 'wake') continue;

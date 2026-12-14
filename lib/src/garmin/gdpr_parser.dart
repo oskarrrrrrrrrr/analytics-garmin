@@ -19,38 +19,47 @@ class _DayAccumulator {
   final String date;
   double? restingHr;
   double? hrvNightlyMs;
-  final List<GarminTimedValue> hrv5MinSeries = [];
-  final List<GarminTimedValue> hrSeries = [];
+  final Map<int, double> hrv5MinByTs = {};
+  final Map<int, double> hrByTs = {};
   double? respRate;
   double? skinTempDeltaC;
   double? spo2Avg;
+  double? garminSleepScore;
   double? stressAvg;
   double? bodyBatteryMin;
   double? bodyBatteryMax;
   int? steps;
   GarminSleepInput? sleep;
+  final List<GarminSleepInput> naps = [];
   final List<GarminWorkoutInput> workouts = [];
+  final Set<String> seenWorkoutIds = {};
 
   _DayAccumulator(this.date);
 
   GarminDayInput build() {
-    hrv5MinSeries.sort((a, b) => a.tsMs.compareTo(b.tsMs));
-    hrSeries.sort((a, b) => a.tsMs.compareTo(b.tsMs));
+    final hrvSeries = <GarminTimedValue>[
+      for (final e in hrv5MinByTs.entries) GarminTimedValue(e.key, e.value),
+    ]..sort((a, b) => a.tsMs.compareTo(b.tsMs));
+    final hrSeries = <GarminTimedValue>[
+      for (final e in hrByTs.entries) GarminTimedValue(e.key, e.value),
+    ]..sort((a, b) => a.tsMs.compareTo(b.tsMs));
     workouts.sort((a, b) => a.startMs.compareTo(b.startMs));
     return GarminDayInput(
       date: date,
       restingHr: restingHr,
       hrvNightlyMs: hrvNightlyMs,
-      hrv5MinSeries: List<GarminTimedValue>.unmodifiable(hrv5MinSeries),
+      hrv5MinSeries: List<GarminTimedValue>.unmodifiable(hrvSeries),
       hrSeries: List<GarminTimedValue>.unmodifiable(hrSeries),
       respRate: respRate,
       skinTempDeltaC: skinTempDeltaC,
       spo2Avg: spo2Avg,
+      garminSleepScore: garminSleepScore,
       stressAvg: stressAvg,
       bodyBatteryMin: bodyBatteryMin,
       bodyBatteryMax: bodyBatteryMax,
       steps: steps,
       sleep: sleep,
+      naps: List<GarminSleepInput>.unmodifiable(naps),
       workouts: List<GarminWorkoutInput>.unmodifiable(workouts),
     );
   }
@@ -79,12 +88,15 @@ List<GarminDayInput> parseGarminGdprExport({
     if (date == null) continue;
     final acc = dayFor(date);
 
-    final rhr = _d(row['restingHeartRate']) ??
-        _d(row['currentDayRestingHeartRate']);
-    if (rhr != null && rhr > 0) acc.restingHr ??= rhr;
+    final rhr = _inRange(
+      _d(row['restingHeartRate']) ?? _d(row['currentDayRestingHeartRate']),
+      25.0,
+      160.0,
+    );
+    if (rhr != null) acc.restingHr ??= rhr;
 
     final steps = _i(row['totalSteps']);
-    if (steps != null && steps >= 0) acc.steps ??= steps;
+    if (steps != null && steps >= 0 && steps <= 250000) acc.steps ??= steps;
 
     // Stress is nested under `allDayStress.aggregatorList` in newer UDS files
     // or flat under `averageStressLevel`.
@@ -100,7 +112,8 @@ List<GarminDayInput> parseGarminGdprExport({
         }
       }
     }
-    if (stress != null && stress >= 0) acc.stressAvg ??= stress;
+    stress = _inRange(stress, 0.0, 100.0);
+    if (stress != null) acc.stressAvg ??= stress;
 
     // Body Battery (flat or nested under `bodyBattery.bodyBatteryStatList`).
     double? bbMin = _d(row['bodyBatteryLowestValue']);
@@ -117,18 +130,28 @@ List<GarminDayInput> parseGarminGdprExport({
         }
       }
     }
+    bbMin = _inRange(bbMin, 0.0, 100.0);
+    bbMax = _inRange(bbMax, 0.0, 100.0);
     if (bbMin != null) acc.bodyBatteryMin ??= bbMin;
     if (bbMax != null) acc.bodyBatteryMax ??= bbMax;
 
-    final spo2 = _d(row['averageSpo2']) ??
-        _d((row['spo2'] is Map ? (row['spo2'] as Map)['averageSpo2'] : null));
-    if (spo2 != null && spo2 > 0) acc.spo2Avg ??= spo2;
+    final spo2 = _inRange(
+      _d(row['averageSpo2']) ??
+          _d((row['spo2'] is Map ? (row['spo2'] as Map)['averageSpo2'] : null)),
+      50.0,
+      100.0,
+    );
+    if (spo2 != null) acc.spo2Avg ??= spo2;
 
-    final resp = _d(row['avgSleepRespirationValue']) ??
-        _d((row['respiration'] is Map
-            ? (row['respiration'] as Map)['avgSleepRespirationValue']
-            : null));
-    if (resp != null && resp > 0) acc.respRate ??= resp;
+    final resp = _inRange(
+      _d(row['avgSleepRespirationValue']) ??
+          _d((row['respiration'] is Map
+              ? (row['respiration'] as Map)['avgSleepRespirationValue']
+              : null)),
+      4.0,
+      60.0,
+    );
+    if (resp != null) acc.respRate ??= resp;
   }
 
   // 2. *_sleepData.json — Nightly Sleep & Skin-Temp Deviation.
@@ -144,20 +167,22 @@ List<GarminDayInput> parseGarminGdprExport({
     final localEndMs = _tsMs(row['sleepEndTimestampLocal'], assumeUtc: true);
     var offsetMin = 0;
     if (endMs != null && localEndMs != null) {
-      offsetMin = ((localEndMs - endMs) / 60000.0).round();
+      final candidate = ((localEndMs - endMs) / 60000.0).round();
+      if (candidate >= -720 && candidate <= 840) offsetMin = candidate;
     } else if (startMs != null && localStartMs != null) {
-      offsetMin = ((localStartMs - startMs) / 60000.0).round();
+      final candidate = ((localStartMs - startMs) / 60000.0).round();
+      if (candidate >= -720 && candidate <= 840) offsetMin = candidate;
     }
-    final deepSec = _i(row['deepSleepSeconds']);
-    final lightSec = _i(row['lightSleepSeconds']);
-    final remSec = _i(row['remSleepSeconds']);
-    final awakeSec = _i(row['awakeSleepSeconds']);
-    final totalSec = _i(row['sleepTimeSeconds']) ??
+    final deepSec = _nonNegInt(_i(row['deepSleepSeconds']));
+    final lightSec = _nonNegInt(_i(row['lightSleepSeconds']));
+    final remSec = _nonNegInt(_i(row['remSleepSeconds']));
+    final awakeSec = _nonNegInt(_i(row['awakeSleepSeconds']));
+    final totalSec = _nonNegInt(_i(row['sleepTimeSeconds'])) ??
         ((deepSec != null || lightSec != null || remSec != null)
             ? (deepSec ?? 0) + (lightSec ?? 0) + (remSec ?? 0)
             : null);
 
-    final stages = <GarminSleepStage>[];
+    final stagesByStart = <int, GarminSleepStage>{};
     final rawLevels = row['sleepLevels'];
     if (rawLevels is List) {
       for (final lvl in rawLevels) {
@@ -168,15 +193,16 @@ List<GarminDayInput> parseGarminGdprExport({
           lvl['activityLevel'] ?? lvl['stage'],
         );
         if (s != null && e != null && e > s && st != null) {
-          stages.add(GarminSleepStage(startMs: s, endMs: e, stage: st));
+          stagesByStart[s] = GarminSleepStage(startMs: s, endMs: e, stage: st);
         }
       }
-      stages.sort((a, b) => a.startMs.compareTo(b.startMs));
     }
+    final stages = stagesByStart.values.toList()
+      ..sort((a, b) => a.startMs.compareTo(b.startMs));
 
     final parsedSleep = GarminSleepInput(
       startMs: startMs,
-      endMs: endMs,
+      endMs: (startMs != null && endMs != null && endMs > startMs) ? endMs : null,
       stages: stages,
       totalSleepSec: totalSec,
       deepSec: deepSec,
@@ -192,18 +218,41 @@ List<GarminDayInput> parseGarminGdprExport({
       acc.sleep = parsedSleep;
     }
 
-    final sleepResp = _d(row['averageRespiration']) ??
-        _d(row['averageRespirationValue']);
-    if (sleepResp != null && sleepResp > 0) acc.respRate = sleepResp;
+    final napSec = _i(row['napTimeSeconds']);
+    if (napSec != null && napSec > 0 && napSec <= 43200 && acc.naps.isEmpty) {
+      acc.naps.add(GarminSleepInput(totalSleepSec: napSec));
+    }
 
-    final skinTemp = _d(row['avgSkinTempDeviationC']);
+    final sleepScores = row['sleepScores'];
+    if (sleepScores is Map) {
+      final overall = sleepScores['overall'];
+      final gScore = _inRange(
+        overall is Map ? _d(overall['value']) : _d(sleepScores['overallScore']),
+        0.0,
+        100.0,
+      );
+      if (gScore != null) acc.garminSleepScore = gScore;
+    }
+
+    final sleepResp = _inRange(
+      _d(row['averageRespiration']) ?? _d(row['averageRespirationValue']),
+      4.0,
+      60.0,
+    );
+    if (sleepResp != null) acc.respRate = sleepResp;
+
+    final skinTemp = _inRange(_d(row['avgSkinTempDeviationC']), -5.0, 5.0);
     if (skinTemp != null) acc.skinTempDeltaC = skinTemp;
 
-    final sleepSpo2 = _d(row['spo2SleepSummary'] is Map
-            ? (row['spo2SleepSummary'] as Map)['averageSPO2']
-            : null) ??
-        _d(row['averageSpO2Value']);
-    if (sleepSpo2 != null && sleepSpo2 > 0) acc.spo2Avg = sleepSpo2;
+    final sleepSpo2 = _inRange(
+      _d(row['spo2SleepSummary'] is Map
+              ? (row['spo2SleepSummary'] as Map)['averageSPO2']
+              : null) ??
+          _d(row['averageSpO2Value']),
+      50.0,
+      100.0,
+    );
+    if (sleepSpo2 != null) acc.spo2Avg = sleepSpo2;
   }
 
   // 3. *_hrv*.json — Overnight HRV Status / Readings.
@@ -217,10 +266,14 @@ List<GarminDayInput> parseGarminGdprExport({
     if (date == null) continue;
     final acc = dayFor(date);
 
-    final nightly = _d(summary['lastNightAvg']) ??
-        _d(summary['lastNight']) ??
-        _d(summary['hrvValue']);
-    if (nightly != null && nightly > 0) acc.hrvNightlyMs = nightly;
+    final nightly = _inRange(
+      _d(summary['lastNightAvg']) ??
+          _d(summary['lastNight']) ??
+          _d(summary['hrvValue']),
+      1.0,
+      350.0,
+    );
+    if (nightly != null) acc.hrvNightlyMs = nightly;
 
     final readings = row['hrvReadings'];
     if (readings is List) {
@@ -228,9 +281,9 @@ List<GarminDayInput> parseGarminGdprExport({
         if (r is! Map) continue;
         final ts = _tsMs(r['readingTimeGMT'], assumeUtc: true) ??
             _tsMs(r['readingTimeLocal'], assumeUtc: false);
-        final val = _d(r['hrvValue']);
-        if (ts != null && val != null && val > 0) {
-          acc.hrv5MinSeries.add(GarminTimedValue(ts, val));
+        final val = _inRange(_d(r['hrvValue']), 1.0, 350.0);
+        if (ts != null && val != null) {
+          acc.hrv5MinByTs[ts] = val;
         }
       }
     }
@@ -263,29 +316,51 @@ List<GarminDayInput> parseGarminGdprExport({
     final date = localDate ??
         '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
 
-    // Duration in Garmin summarizedActivities is in milliseconds (or seconds
-    // if < 100000 for typical workouts — check field `elapsedDuration` too).
-    final rawDur = _d(act['duration']) ?? _d(act['elapsedDuration']) ?? 0.0;
-    final durMs = rawDur > 86400 ? rawDur.round() : (rawDur * 1000.0).round();
-    final endMs = startMs + (durMs > 0 ? durMs : 0);
+    // Duration in Garmin GDPR `summarizedActivities` is milliseconds
+    // (camelCase `startTimeGmt` schema); Connect API / `durationInSeconds` uses
+    // seconds. Handle both cleanly without ever producing negative durations.
+    final explicitSec = _d(act['durationInSeconds']);
+    final int durMs;
+    if (explicitSec != null && explicitSec >= 0) {
+      durMs = (explicitSec * 1000.0).round();
+    } else {
+      final rawDur = _d(act['duration']) ?? _d(act['elapsedDuration']) ?? 0.0;
+      if (rawDur <= 0) {
+        durMs = 0;
+      } else if (act.containsKey('startTimeGmt') || rawDur > 86400) {
+        durMs = rawDur.round();
+      } else {
+        durMs = (rawDur * 1000.0).round();
+      }
+    }
+    final endMs = startMs + durMs;
 
-    final sport = (act['activityType'] ?? act['sportType'] ?? 'other').toString();
+    final rawSport = (act['activityType'] ?? act['sportType'] ?? 'other')
+        .toString()
+        .trim();
+    final sport = rawSport.isEmpty ? 'other' : rawSport;
     final distCmOrM = _d(act['distance']);
     // Garmin summarizedActivities stores distance in cm and calories in kcal
     // (sometimes already meters in API payloads; preserve as-is if small).
-    final distM = distCmOrM == null
+    final distM = (distCmOrM == null || distCmOrM < 0)
         ? null
         : (distCmOrM > 100000 ? distCmOrM / 100.0 : distCmOrM);
 
-    dayFor(date).workouts.add(GarminWorkoutInput(
-      id: act['activityId']?.toString(),
+    final actId = act['activityId']?.toString();
+    final acc = dayFor(date);
+    if (actId != null && actId.isNotEmpty) {
+      if (!acc.seenWorkoutIds.add(actId)) continue;
+    }
+
+    acc.workouts.add(GarminWorkoutInput(
+      id: actId,
       sport: sport,
       startMs: startMs,
       endMs: endMs,
-      garminCaloriesKcal: _d(act['calories']),
+      garminCaloriesKcal: _inRange(_d(act['calories']), 0.0, 20000.0),
       distanceMeters: distM,
-      avgHr: _d(act['avgHr']) ?? _d(act['averageHR']),
-      maxHr: _d(act['maxHr']) ?? _d(act['maxHR']),
+      avgHr: _inRange(_d(act['avgHr']) ?? _d(act['averageHR']), 25.0, 240.0),
+      maxHr: _inRange(_d(act['maxHr']) ?? _d(act['maxHR']), 25.0, 240.0),
     ));
   }
 
@@ -306,11 +381,21 @@ List<GarminDayInput> parseGarminGdprExport({
 String? _extractDate(Object? raw) {
   if (raw == null) return null;
   final s = raw.toString().trim();
-  if (s.length >= 10 && RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(s)) {
-    return s.substring(0, 10);
-  }
-  return null;
+  if (s.length < 10 || !RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(s)) return null;
+  final cand = s.substring(0, 10);
+  final dt = DateTime.tryParse(cand);
+  if (dt == null || dt.year < 1970 || dt.year > 2100) return null;
+  // Reject overflowed dates like 2026-02-31 that DateTime.tryParse rolls over.
+  final roundTrip = '${dt.year.toString().padLeft(4, '0')}-'
+      '${dt.month.toString().padLeft(2, '0')}-'
+      '${dt.day.toString().padLeft(2, '0')}';
+  return roundTrip == cand ? cand : null;
 }
+
+double? _inRange(double? v, double min, double max) =>
+    (v != null && v.isFinite && v >= min && v <= max) ? v : null;
+
+int? _nonNegInt(int? v) => (v != null && v >= 0) ? v : null;
 
 double? _d(Object? v) {
   if (v is num) {
@@ -318,7 +403,7 @@ double? _d(Object? v) {
     return d.isFinite ? d : null;
   }
   if (v is String) {
-    final d = double.tryParse(v);
+    final d = double.tryParse(v.trim());
     return (d != null && d.isFinite) ? d : null;
   }
   return null;
@@ -327,7 +412,13 @@ double? _d(Object? v) {
 int? _i(Object? v) {
   if (v is int) return v;
   if (v is num) return v.isFinite ? v.round() : null;
-  if (v is String) return int.tryParse(v);
+  if (v is String) {
+    final s = v.trim();
+    final direct = int.tryParse(s);
+    if (direct != null) return direct;
+    final asDouble = double.tryParse(s);
+    return (asDouble != null && asDouble.isFinite) ? asDouble.round() : null;
+  }
   return null;
 }
 
