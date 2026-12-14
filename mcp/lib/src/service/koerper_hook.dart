@@ -8,9 +8,9 @@
 // the illness signals analytics already has (RHR CUSUM, multivariate anomaly,
 // temperature flag).
 //
-// Activating it once the engine is merged is a two-line change, kept as a
-// ready patch in mcp/patches/koerper-check-engine.patch (see mcp/README.md,
-// "Körper-Check").
+// Activating it once the engine is merged is a small adapter plus a one-line
+// change here, kept as a ready patch in mcp/patches/koerper-check-engine.patch
+// (see mcp/README.md, "Körper-Check").
 
 import '../store/day_record.dart';
 
