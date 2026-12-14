@@ -38,6 +38,12 @@ enum WindowMode { any, fresh, early }
 class EpisodeStat {
   final int onset;
   final bool evaluable;
+
+  /// Whether the participant has any night (scored or not) in the window,
+  /// and any night at all before the window. Used to explain why an
+  /// episode is not evaluable.
+  final bool anyNightInWindow;
+  final bool anyNightBefore;
   final int? leadAny;
   final int? leadFresh;
   final bool early;
@@ -51,6 +57,8 @@ class EpisodeStat {
   const EpisodeStat({
     required this.onset,
     required this.evaluable,
+    required this.anyNightInWindow,
+    required this.anyNightBefore,
     required this.leadAny,
     required this.leadFresh,
     required this.early,
@@ -176,6 +184,9 @@ ParticipantStat participantStat(
     episodes.add(EpisodeStat(
       onset: o,
       evaluable: evaluableAt(o),
+      anyNightInWindow:
+          p.nights.any((n) => n.day >= lo && n.day <= hi),
+      anyNightBefore: p.nights.isNotEmpty && p.nights.first.day < lo,
       leadAny: anyDay == null ? null : o - anyDay,
       leadFresh: freshDay == null ? null : o - freshDay,
       early: firstIn(starts, lo, o - 1) != null,
@@ -236,6 +247,13 @@ class EvalResult {
   int scoredParticipants = 0;
   int onsets = 0;
   int evaluableOnsets = 0;
+
+  /// Non-evaluable onsets: no recorded night before the window at all
+  /// (recording started later), nights exist but none in the window, or
+  /// nights in the window but no ready baseline (< 14 clean nights).
+  int notEvalNoHistory = 0;
+  int notEvalNoNightInWindow = 0;
+  int notEvalBaselineNotReady = 0;
   int hits = 0;
   int freshHits = 0;
   int earlyHits = 0;
@@ -304,7 +322,16 @@ EvalResult aggregate(Iterable<ParticipantStat> stats) {
     if (s.scoredNights > 0) r.scoredParticipants++;
     for (final e in s.episodes) {
       r.onsets++;
-      if (!e.evaluable) continue;
+      if (!e.evaluable) {
+        if (!e.anyNightBefore) {
+          r.notEvalNoHistory++;
+        } else if (!e.anyNightInWindow) {
+          r.notEvalNoNightInWindow++;
+        } else {
+          r.notEvalBaselineNotReady++;
+        }
+        continue;
+      }
       r.evaluableOnsets++;
       if (e.leadAny != null) {
         r.hits++;

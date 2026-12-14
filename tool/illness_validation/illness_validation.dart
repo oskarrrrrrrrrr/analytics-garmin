@@ -176,6 +176,10 @@ void _printResult(EvalResult r) {
       '(hit rate ${pct(r.hitRate)} ${ci(r.hitRateCi)}), fresh-run hits: '
       '${r.freshHits}, early (run start in [-7,-1]): ${r.earlyHits} '
       '(${pct(r.earlyRate)} ${ci(r.earlyRateCi)})');
+  stdout.writeln('not evaluable: ${r.onsets - r.evaluableOnsets} '
+      '(no night before the window: ${r.notEvalNoHistory}, no night in the '
+      'window: ${r.notEvalNoNightInWindow}, baseline not ready: '
+      '${r.notEvalBaselineNotReady})');
   stdout.writeln('lead (any) median ${fmt(r.medianLead, 1)}, histogram '
       '${r.leadHistogram.entries.map((e) => '${e.key}:${e.value}').join(' ')}; '
       'lead (fresh) median ${fmt(r.medianFreshLead, 1)}');
