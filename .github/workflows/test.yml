@@ -44,3 +44,25 @@ jobs:
       # synthetic-input and property test runs on each PR.
       - name: Test
         run: dart test --reporter=expanded
+
+  # The MCP server (mcp/) is its own package: http, archive and dart_mcp are
+  # its dependencies, not the analytics library's. dart_mcp needs Dart 3.7+.
+  mcp:
+    runs-on: ubuntu-latest
+    name: mcp server (Dart stable)
+    defaults:
+      run:
+        working-directory: mcp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - name: Install dependencies
+        run: dart pub get
+      - name: Analyze
+        run: dart analyze --fatal-infos
+      - name: Test
+        run: dart test --reporter=expanded

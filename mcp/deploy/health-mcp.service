@@ -1,0 +1,90 @@
+# systemd unit for the compiled health_mcp binary (alternative to Docker).
+# See docs/MCP-ORACLE.md.
+#
+# Install:
+#   sudo useradd --system --home-dir /nonexistent --no-create-home \
+#        --shell /usr/sbin/nologin health-mcp
+#   sudo install -m 0755 health_mcp /opt/health-mcp/health_mcp
+#   sudo install -m 0644 health-mcp.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo install -d -m 0700 -o health-mcp -g health-mcp /etc/health-mcp /var/lib/health-mcp
+#   # one-time setup as the service user:
+#   alias hm='sudo -u health-mcp env HEALTH_MCP_CONFIG_DIR=/etc/health-mcp \
+#        HEALTH_MCP_DATA_DIR=/var/lib/health-mcp TZ=Europe/Berlin /opt/health-mcp/health_mcp'
+#   hm import-tokens -       # Garmin token JSON on stdin, piped over SSH (see the doc)
+#   hm http-token            # creates the bearer token on first run and prints it
+#   sudo systemctl enable --now health-mcp
+#
+# Rotating the bearer token (`http-token --rotate`) needs a restart: the
+# token is read once at startup.
+
+[Unit]
+Description=health_mcp - MCP server for Garmin health data (Streamable HTTP, loopback)
+Documentation=file:///opt/health-mcp/MCP-ORACLE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=health-mcp
+Group=health-mcp
+
+# Default port in the code is 8765. Loopback only: Caddy terminates TLS.
+# --allow-host: the public name Caddy serves (same as in the Caddyfile).
+# Never add --no-auth here: behind a proxy it would serve anyone, token-less.
+ExecStart=/opt/health-mcp/health_mcp serve --http --host 127.0.0.1 --port 8765 --allow-host health.example.com
+
+# State lives under systemd-managed directories:
+#   /etc/health-mcp      garmin_tokens.json, http_bearer_token, profile.json
+#   /var/lib/health-mcp  day cache, sync state
+ConfigurationDirectory=health-mcp
+ConfigurationDirectoryMode=0700
+StateDirectory=health-mcp
+StateDirectoryMode=0700
+Environment=HEALTH_MCP_CONFIG_DIR=/etc/health-mcp
+Environment=HEALTH_MCP_DATA_DIR=/var/lib/health-mcp
+Environment=TZ=Europe/Berlin
+# Environment=HEALTH_MCP_AUTO_SYNC_MINUTES=60   # 0 disables auto-sync
+# Do not put HEALTH_MCP_HTTP_TOKEN here: unit files are world-readable.
+UMask=0077
+
+Restart=on-failure
+RestartSec=5s
+
+# ---- hardening ----
+NoNewPrivileges=yes
+ProtectSystem=strict
+# ConfigurationDirectory/StateDirectory are made writable automatically under
+# ProtectSystem=strict; listed explicitly for readability.
+ReadWritePaths=/etc/health-mcp /var/lib/health-mcp
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+# MemoryDenyWriteExecute is intentionally NOT set. Dart AOT executables do not
+# JIT, but whether the runtime maps its snapshot without ever needing a
+# writable->executable transition has not been verified. Test with
+# MemoryDenyWriteExecute=yes on a staging box (start, run a tool call) before
+# enabling it.
+# Note: the server runs `chmod` (Process.runSync) to set 0600/0700, so do not
+# add a filter that blocks fork/exec (e.g. ~@process).
+
+[Install]
+WantedBy=multi-user.target

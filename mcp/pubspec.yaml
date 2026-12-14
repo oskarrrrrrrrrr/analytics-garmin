@@ -1,0 +1,26 @@
+name: health_mcp
+description: >-
+  Local-first MCP server that gives Claude read access to Garmin health data,
+  evaluated with openstrap_analytics. Pure Dart, no Flutter.
+version: 0.1.0
+publish_to: none
+
+environment:
+  # dart_mcp needs 3.7; the analytics package itself stays on ^3.5.0.
+  sdk: ^3.7.0
+
+dependencies:
+  # The analytics engine lives one directory up. Keeping the server in its own
+  # package means the analytics library keeps its zero-runtime-dependency
+  # promise: http, archive and dart_mcp are dependencies of the server only.
+  openstrap_analytics:
+    path: ..
+  archive: ^4.0.0
+  args: ^2.5.0
+  dart_mcp: ^0.5.2
+  http: ^1.2.0
+  stream_channel: ^2.1.2
+
+dev_dependencies:
+  lints: ^4.0.0
+  test: ^1.25.0

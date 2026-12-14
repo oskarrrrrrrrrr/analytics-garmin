@@ -31,3 +31,14 @@ nights_*.csv
 labels.csv
 supp*.csv
 *.xlsx
+
+# The MCP server is an application: pin its dependency graph.
+!mcp/pubspec.lock
+
+# MCP server secrets and exports: they belong in ~/.config/health-mcp/ and
+# ~/Downloads, never in the checkout. Safety net for copies that land here.
+**/garmin_tokens*.json
+**/tokens.json
+**/http_bearer_token
+.env
+mcp/**/*.zip

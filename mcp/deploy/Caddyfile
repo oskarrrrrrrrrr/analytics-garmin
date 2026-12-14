@@ -1,0 +1,53 @@
+# Example Caddy config for health_mcp (see docs/MCP-ORACLE.md).
+# Replace health.example.com with your own hostname. Caddy obtains and renews
+# the Let's Encrypt certificate automatically; the name must resolve to the VM.
+# health_mcp itself listens on 127.0.0.1:8765 (systemd) or is published as
+# 127.0.0.1:8765 by Docker.
+
+{
+	# Optional: contact address for the ACME account.
+	# email you@example.com
+}
+
+health.example.com {
+	# Only the MCP endpoint and the liveness probe are forwarded.
+	@app path /mcp /healthz
+
+	handle @app {
+		# Optional IP allow-list (e.g. your home/office ranges). Uncomment to use.
+		# Kept inside this handle block on purpose: Caddy orders `handle`
+		# before `respond`, so a top-level `respond @blocked` would never run.
+		# Note: claude.ai connectors call from Anthropic's infrastructure, not
+		# from your device, so an allow-list blocks them.
+		# @blocked not remote_ip 203.0.113.0/24 2001:db8::/32
+		# respond @blocked 403
+
+		# The server itself caps bodies at 1 MiB; reject earlier at the edge.
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy 127.0.0.1:8765 {
+			# Tool calls (sync_now) can take a while.
+			transport http {
+				response_header_timeout 5m
+			}
+		}
+	}
+
+	handle {
+		respond 404
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+
+	# No access log by default. If you enable one, keep it minimal: Caddy
+	# redacts Authorization by default (verify for your version), and it never
+	# logs bodies, so health values do not end up in it.
+	# log {
+	# 	output file /var/log/caddy/health-mcp.log
+	# }
+}
