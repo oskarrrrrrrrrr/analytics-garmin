@@ -259,6 +259,26 @@ void main() {
       );
     });
 
+    test('missing HR advances load over DST and long gaps without a fake observation', () {
+      for (final date in ['2026-03-30', '2027-04-02']) {
+        final history = List<double>.filled(30, 60);
+        final today = evaluateGarminToday(
+          GarminDayInput(date: date, steps: 100),
+          baselines: GarminPersonalBaselines(
+            priorDailyTrimps: history, lastTrimpDate: '2026-03-28',
+          ),
+          profile: profile,
+        );
+        final days = DateTime.parse('${date}T00:00Z')
+            .difference(DateTime.utc(2026, 3, 28)).inDays;
+        final expected = ctlAtlTsb([...history, ...List<double>.filled(days, 0)]);
+        expect(today.trainingLoad.value!.ctl, closeTo(expected.value!.ctl, 1e-10));
+        expect(today.trainingLoad.value!.atl, closeTo(expected.value!.atl, 1e-10));
+      }
+      expect(const GarminDayInput(date: '2026-03-28').hasObservations, isFalse);
+      expect(const GarminDayInput(date: '2026-03-28', stressAvg: 15).hasObservations, isTrue);
+    });
+
     test('deduplicates repeated dates, handles DST switch, and emits zero NaN/Infinity in JSON', () {
       final days = <GarminDayInput>[];
       // Span March 15 -> April 15 (crosses EU spring-forward DST on 2026-03-29).

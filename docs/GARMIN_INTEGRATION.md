@@ -61,3 +61,29 @@ print(report.yearlySummaries.map((y) => y.toJson()).toList());
 - **No cause attribution:** Ambiguous nocturnal stress signatures are surfaced
   via state detectors (`illnessCusum`, `multivariateAnomaly`, `tempIllnessFlag`)
   and FDR-gated `journalCorrelations`, never guessed as a cause.
+
+## Local verification and replay
+
+Run from the analytics checkout. The benchmark uses synthetic data and reports
+elapsed time plus process RSS before and after the calculation. RSS is neither
+peak memory nor an estimate of memory use on an iPhone.
+
+```sh
+dart analyze
+dart test
+dart run tool/garmin_replay.dart --bench 365
+dart run tool/garmin_replay.dart --bench 1095
+dart run tool/garmin_replay.dart --gdpr /path/to/extracted/export
+```
+
+The CLI takes an extracted folder. The mobile app accepts a ZIP and passes
+recognized JSON records to `parseGarminGdprExport`. Binary FIT decoding happens
+outside this package. The app supplies decoded samples to the analytics layer.
+No real export belongs in the repository. Replay output may contain health data.
+
+Daily and historical load use civil date labels. A gap decays CTL and ATL
+without adding measured workouts to the missing dates. After five years the
+remaining contribution from a prior load is negligible, so the gap expansion
+is bounded. A partial day's energy depends on the caller's elapsed minutes.
+Garmin Sleep Score is a vendor score on a 0–100 scale. Sleep efficiency is
+a ratio, stored in the application's metric series as a percentage.

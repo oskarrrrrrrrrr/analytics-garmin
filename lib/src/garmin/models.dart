@@ -362,6 +362,16 @@ class GarminDayInput {
   /// Optional user journal tags logged on this day (e.g. `{'caffeine', 'sauna'}`).
   final Set<String> journalTags;
 
+  /// Used by sync diagnostics and persistence to count the same real days.
+  bool get hasObservations =>
+      restingHr != null || hrvNightlyMs != null || hrv5MinSeries.isNotEmpty ||
+      hrSeries.isNotEmpty || respRate != null || skinTempDeltaC != null ||
+      skinTempSeriesC.isNotEmpty || spo2Avg != null || stressAvg != null ||
+      bodyBatteryMin != null || bodyBatteryMax != null ||
+      garminSleepScore != null || garminTrainingReadiness != null ||
+      (sleep?.effectiveSleepSec ?? 0) > 0 || naps.isNotEmpty ||
+      workouts.isNotEmpty || (steps ?? 0) > 0;
+
   const GarminDayInput({
     required this.date,
     this.restingHr,

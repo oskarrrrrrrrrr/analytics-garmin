@@ -60,6 +60,7 @@ import '../onehz/workout/hr_zones.dart'
     show HeartRateZones, TimeInHeartRateZone;
 import 'hr_adapter.dart';
 import 'models.dart';
+import 'load_calendar.dart';
 import 'pipeline.dart' show GarminDayPercentiles;
 import 'sleep_adapter.dart';
 
@@ -482,21 +483,8 @@ GarminIntradaySnapshot evaluateGarminToday(
 
   // 6. Live CTL/ATL/TSB + Strain Target (calendar-gap aware).
   final loadTrimps = <double>[...baselines.priorDailyTrimps];
-  final prevTrimpDt = baselines.lastTrimpDate != null
-      ? DateTime.tryParse(baselines.lastTrimpDate!)
-      : null;
-  final todayDt = DateTime.tryParse(today.date);
-  if (prevTrimpDt != null && todayDt != null) {
-    final gapDays = todayDt.difference(prevTrimpDt).inDays;
-    if (gapDays > 1 && gapDays <= 365) {
-      for (var g = 1; g < gapDays; g++) {
-        loadTrimps.add(0.0);
-      }
-    }
-  }
-  if (dayTrimpMetric.value != null && dayTrimpMetric.value!.isFinite) {
-    loadTrimps.add(dayTrimpMetric.value!);
-  }
+  appendCalendarLoad(loadTrimps, calendarDay(baselines.lastTrimpDate),
+      calendarDay(today.date), dayTrimpMetric.value);
   final loadMetric = loadTrimps.isNotEmpty
       ? ctlAtlTsb(loadTrimps)
       : const Metric<LoadState>.absent(

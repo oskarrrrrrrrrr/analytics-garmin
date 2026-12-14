@@ -73,6 +73,7 @@ import '../onehz/wellness/temp_health.dart' show TempIllnessDay, tempIllnessFlag
 import 'daily_live.dart' show GarminPersonalBaselines;
 import 'hr_adapter.dart';
 import 'models.dart';
+import 'load_calendar.dart';
 import 'sleep_adapter.dart';
 
 /// Within-user percentile rankings for one day against the user's prior history.
@@ -642,30 +643,9 @@ GarminHistoryReport evaluateGarminHistory(
     // Pad unobserved calendar gaps with 0.0 rest days so fitness (CTL, 42d)
     // and fatigue (ATL, 7d) decay exponentially across vacations/gaps rather
     // than freezing indefinitely.
-    final curDt = DateTime.tryParse(d.date);
-    if (dayTrimpMetric.value != null &&
-        dayTrimpMetric.value!.isFinite &&
-        dayTrimpMetric.value! >= 0) {
-      if (lastTrimpDate != null && curDt != null) {
-        final gapDays = curDt.difference(lastTrimpDate).inDays;
-        if (gapDays > 1 && gapDays <= 365) {
-          for (var g = 1; g < gapDays; g++) {
-            dailyTrimpsForLoad.add(0.0);
-          }
-        }
-      }
-      dailyTrimpsForLoad.add(dayTrimpMetric.value!);
-      if (curDt != null) lastTrimpDate = curDt;
-    } else if (lastTrimpDate != null && curDt != null) {
-      // Observed day with no HR/workout TRIMP still decays the load clock.
-      final gapDays = curDt.difference(lastTrimpDate).inDays;
-      if (gapDays >= 1 && gapDays <= 365) {
-        for (var g = 0; g < gapDays; g++) {
-          dailyTrimpsForLoad.add(0.0);
-        }
-        lastTrimpDate = curDt;
-      }
-    }
+    final curDt = calendarDay(d.date);
+    appendCalendarLoad(dailyTrimpsForLoad, lastTrimpDate, curDt, dayTrimpMetric.value);
+    if (dailyTrimpsForLoad.isNotEmpty) lastTrimpDate = curDt;
     final loadMetric = dailyTrimpsForLoad.isNotEmpty
         ? ctlAtlTsb(dailyTrimpsForLoad)
         : const Metric<LoadState>.absent(
@@ -953,7 +933,7 @@ List<GarminDayInput> _deduplicateAndSortDays(List<GarminDayInput> rawDays) {
   final byDate = <String, GarminDayInput>{};
   for (final d in rawDays) {
     final s = d.date.trim();
-    if (s.length != 10 || DateTime.tryParse(s) == null) continue;
+    if (s != d.date || calendarDay(s) == null) continue;
     final prev = byDate[s];
     if (prev == null) {
       byDate[s] = d;
