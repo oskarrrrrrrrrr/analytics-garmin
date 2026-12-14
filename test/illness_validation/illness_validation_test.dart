@@ -1,0 +1,250 @@
+import 'dart:io';
+
+import 'package:test/test.dart';
+
+import '../../tool/illness_validation/src/metrics.dart';
+import '../../tool/illness_validation/src/model.dart';
+import '../../tool/illness_validation/src/reference_detector.dart';
+import '../../tool/illness_validation/src/stanford.dart';
+import '../../tool/illness_validation/src/synthetic.dart';
+
+List<NightlyFeatures> _flat(int n, double hr, {int start = 1000}) => [
+      for (var d = start; d < start + n; d++)
+        NightlyFeatures(day: d, restingHr: hr + (d.isEven ? 1 : -1)),
+    ];
+
+/// Detector that alerts exactly on the given days (baseline always ready).
+class _FixedDetector implements IllnessDetector {
+  final Set<int> alertDays;
+  _FixedDetector(this.alertDays);
+  @override
+  String get name => 'fixed';
+  @override
+  List<NightVerdict> evaluate(List<NightlyFeatures> nights) => [
+        for (final n in nights)
+          NightVerdict(
+            day: n.day,
+            level:
+                alertDays.contains(n.day) ? AlertLevel.yellow : AlertLevel.green,
+            baselineReady: true,
+          ),
+      ];
+}
+
+void main() {
+  group('day numbers', () {
+    test('round-trip and epoch', () {
+      expect(dayNumber(1970, 1, 1), 0);
+      for (final s in ['2020-02-29', '2024-12-31', '1999-03-01', '2028-06-17']) {
+        expect(dayToIso(parseIsoDay(s)), s);
+      }
+      expect(parseIsoDay('2021-03-01') - parseIsoDay('2021-02-28'), 1);
+    });
+  });
+
+  group('robust statistics', () {
+    test('median and MAD', () {
+      expect(median([3, 1, 2]), 2);
+      expect(median([4, 1, 2, 3]), 2.5);
+      expect(mad([1, 2, 3, 4, 100], 3), 1);
+    });
+  });
+
+  group('reference detector', () {
+    const det = ReferenceHrDetector();
+
+    test('baseline not ready before 14 baseline nights', () {
+      final v = det.evaluate(_flat(30, 60));
+      // Night i has baseline nights [i-30, i-3] → ready from index 16 on.
+      expect(v.take(16).every((x) => !x.baselineReady), isTrue);
+      expect(v[16].baselineReady, isTrue);
+      expect(v.length, 30);
+    });
+
+    test('one verdict per night, causal: future spike does not change past', () {
+      final base = _flat(60, 60);
+      final spiked = [
+        ...base.take(59),
+        const NightlyFeatures(day: 1059, restingHr: 90),
+      ];
+      final a = det.evaluate(base);
+      final b = det.evaluate(spiked);
+      for (var i = 0; i < 59; i++) {
+        expect(b[i].level, a[i].level);
+      }
+      expect(b.last.level, AlertLevel.red);
+    });
+
+    test('large single-night rise → red, small → green', () {
+      final nights = _flat(40, 60)
+        ..add(const NightlyFeatures(day: 1040, restingHr: 61));
+      expect(det.evaluate(nights).last.level, AlertLevel.green);
+      nights.add(const NightlyFeatures(day: 1041, restingHr: 70));
+      expect(det.evaluate(nights).last.level, AlertLevel.red);
+    });
+
+    test('sustained moderate rise accumulates through CUSUM', () {
+      final nights = _flat(40, 60);
+      // +1.5 bpm: z ≈ 1.5 (scale floored at 1 bpm with MAD 1·1.4826)... under
+      // the z threshold, but the CUSUM crosses h/2 within a few nights.
+      for (var d = 1040; d < 1046; d++) {
+        nights.add(NightlyFeatures(day: d, restingHr: 62.5));
+      }
+      final v = det.evaluate(nights);
+      expect(v[40].level, AlertLevel.green);
+      expect(v.last.level.index, greaterThanOrEqualTo(AlertLevel.yellow.index));
+    });
+
+    test('sick nights are excluded from the baseline', () {
+      // 40 nights at 60 bpm, then 20 sick nights at 80, then night 1060.
+      // Its window [1030, 1057] holds 10 healthy + 18 sick nights. With the
+      // sick nights excluded only 10 remain (< 14) → not ready. Unflagged,
+      // the same nights would form a ready baseline with median 80.
+      List<NightlyFeatures> build(bool flag) => [
+            for (var d = 1000; d < 1040; d++)
+              NightlyFeatures(day: d, restingHr: 60),
+            for (var d = 1040; d < 1060; d++)
+              NightlyFeatures(day: d, restingHr: 80, sick: flag),
+            const NightlyFeatures(day: 1060, restingHr: 80),
+          ];
+      expect(det.evaluate(build(true)).last.baselineReady, isFalse);
+      final unflagged = det.evaluate(build(false)).last;
+      expect(unflagged.baselineReady, isTrue);
+      expect(unflagged.score, 0);
+    });
+
+    test('the two most recent nights are excluded from the baseline', () {
+      // 14 nights at 60, then two at 90. Night 1016's window is [1000, 1013]
+      // → exactly 14 nights, all at 60, so z = 30 (scale floored at 1 bpm).
+      // Were nights 1014/1015 included, the window would not change the
+      // median, but readiness proves the window boundary: drop one early
+      // night and the baseline is no longer ready.
+      final nights = [
+        for (var d = 1000; d < 1014; d++) NightlyFeatures(day: d, restingHr: 60),
+        const NightlyFeatures(day: 1014, restingHr: 90),
+        const NightlyFeatures(day: 1015, restingHr: 90),
+        const NightlyFeatures(day: 1016, restingHr: 90),
+      ];
+      final v = det.evaluate(nights).last;
+      expect(v.baselineReady, isTrue);
+      expect(v.score, 30);
+      expect(det.evaluate(nights.sublist(1)).last.baselineReady, isFalse);
+    });
+  });
+
+  group('metrics', () {
+    Participant sick(int onset) => Participant(
+          id: 's',
+          nights: _flat(120, 60),
+          onsets: [onset],
+          healthy: false,
+        );
+
+    test('hit and lead time inside [-7,+3]', () {
+      final r = evaluate([sick(1060)], _FixedDetector({1057, 1058}));
+      expect(r.evaluableOnsets, 1);
+      expect(r.hits, 1);
+      expect(r.leadDays, [3]);
+    });
+
+    test('alert outside the window is a miss and a false alarm', () {
+      final r = evaluate([sick(1060)], _FixedDetector({1040, 1064}));
+      expect(r.hits, 0);
+      expect(r.positiveFalseAlarms, 1); // 1040; 1064 is inside illness window
+    });
+
+    test('false alarms count run starts per person-month', () {
+      final healthy = Participant(
+          id: 'h', nights: _flat(61, 60), onsets: const [], healthy: true);
+      final r = evaluate([healthy], _FixedDetector({1010, 1011, 1012, 1030}));
+      expect(r.healthyFalseAlarms, 2);
+      expect(r.healthyFaPerMonth, closeTo(2 / (61 / daysPerMonth), 1e-9));
+    });
+
+    test('labelled-ill participant without a date is skipped', () {
+      final p = Participant(
+          id: 'x', nights: _flat(60, 60), onsets: const [], healthy: false);
+      final r = evaluate([p], _FixedDetector({1030}));
+      expect(r.participants, 0);
+      expect(r.healthyNights + r.positiveNights, 0);
+    });
+  });
+
+  group('synthetic end-to-end', () {
+    test('reference detector finds most synthetic illnesses', () {
+      final cohort = syntheticCohort();
+      final r = evaluate(cohort, const ReferenceHrDetector(),
+          alertAt: AlertLevel.red);
+      expect(r.evaluableOnsets, 40);
+      expect(r.hitRate, greaterThan(0.7));
+      expect(r.healthyFaPerMonth, lessThan(1.5));
+      expect(r.healthyFaPerMonth, isNot(isNaN));
+    });
+
+    test('deterministic for a fixed seed', () {
+      final a = evaluate(syntheticCohort(), const ReferenceHrDetector());
+      final b = evaluate(syntheticCohort(), const ReferenceHrDetector());
+      expect(a.hits, b.hits);
+      expect(a.healthyFalseAlarms, b.healthyFalseAlarms);
+    });
+  });
+
+  group('Stanford extraction', () {
+    late Directory dir;
+    setUp(() => dir = Directory.systemTemp.createTempSync('illness_val'));
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    test('sleep-window median, low-step fallback, labels', () {
+      final hr = StringBuffer('"user","datetime","heartrate"\n');
+      final steps = StringBuffer('"user","datetime","steps"\n');
+      // Night ending 2024-01-02: asleep 23:00–01:00 at 50 bpm.
+      for (var m = 0; m < 120; m++) {
+        final h = (23 + m ~/ 60) % 24;
+        final day = h == 23 ? '01' : '02';
+        final t = '2024-01-$day ${h.toString().padLeft(2, '0')}:'
+            '${(m % 60).toString().padLeft(2, '0')}:00';
+        hr.writeln('"AAAAAAA","$t",${m == 0 ? 90 : 50}');
+      }
+      // Night ending 2024-01-03: no sleep log, 02:00–04:00 at 55 bpm, and
+      // 30 minutes of walking at 03:00 with HR 100 that must be dropped.
+      for (var m = 0; m < 120; m++) {
+        final h = 2 + m ~/ 60;
+        final t = '2024-01-03 0$h:${(m % 60).toString().padLeft(2, '0')}:00';
+        final walking = h == 3 && m % 60 < 30;
+        hr.writeln('"AAAAAAA","$t",${walking ? 100 : 55}');
+        steps.writeln('"AAAAAAA","$t",${walking ? 80 : 0}');
+      }
+      File('${dir.path}/AAAAAAA_hr.csv').writeAsStringSync(hr.toString());
+      File('${dir.path}/AAAAAAA_steps.csv').writeAsStringSync(steps.toString());
+      File('${dir.path}/AAAAAAA_sleep.csv').writeAsStringSync(
+          '"user","datetime","stage_duration","stage"\n'
+          '"AAAAAAA","2024-01-01 23:00:00",7200,"light"\n');
+
+      final groups = groupFiles(dir);
+      expect(groups.keys, ['AAAAAAA']);
+      final rows = extractParticipant('AAAAAAA', groups['AAAAAAA']!);
+      expect(rows.length, 2);
+      expect(rows[0].source, 'sleep');
+      expect(dayToIso(rows[0].day), '2024-01-02');
+      expect(rows[0].rhr, 50);
+      expect(rows[1].source, 'lowstep');
+      expect(rows[1].rhr, 55);
+
+      final nightsFile = File('${dir.path}/nights.csv');
+      writeNights(nightsFile, rows);
+      final nights = readNights(nightsFile);
+      expect(nights['AAAAAAA']!.length, 2);
+
+      final labels = File('${dir.path}/labels.csv')
+        ..writeAsStringSync('participant,category,kind,date\n'
+            'AAAAAAA,COVID-19,symptom,2024-01-10\n'
+            'AAAAAAA,COVID-19,diagnosis,2024-01-12\n'
+            'BBBBBBB,Other Illness,none,\n');
+      final l = readLabels(labels);
+      expect(l['AAAAAAA'], [parseIsoDay('2024-01-10')]);
+      expect(l['BBBBBBB'], isEmpty);
+      final ps = buildParticipants(nights, l);
+      expect(ps.single.healthy, isFalse);
+    });
+  });
+}
