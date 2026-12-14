@@ -98,6 +98,9 @@ GarminSleepInput _sleepFromJson(Map<String, dynamic> j) => GarminSleepInput(
       isFreeNight: j['is_free_night'] as bool?,
     );
 
+/// Deliberately leaves out `activityName`: Garmin names activities after the
+/// place ("<City> Running"), so the name would leak where the user lives. It
+/// is never cached, so no tool can return it.
 Map<String, Object?> workoutToJson(GarminWorkoutInput w) => {
       'id': w.id,
       'sport': w.sport,

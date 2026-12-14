@@ -3,6 +3,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:health_mcp/health_mcp.dart';
 import 'package:stream_channel/stream_channel.dart';
@@ -133,6 +134,34 @@ void main() {
     final (_, cc) = await c.call('coach_context', {'days': 2});
     expect(((cc as Map)['metrics_by_date'] as Map).keys, hasLength(2));
     expect(((await c.call('get_status')).$2 as Map)['days_cached'], 40);
+  });
+
+  test('no tool or resource output carries activity names (they leak places)', () async {
+    final outputs = <String>[];
+    for (final (tool, args) in [
+      ('get_today', <String, Object?>{}),
+      ('get_day', {'date': '2026-12-12'}),
+      ('get_workouts', {'days': 40}),
+      ('get_sleep', {'days': 14}),
+      ('get_trend', {'metric': 'trimp', 'days': 40}),
+      ('get_koerper_check', <String, Object?>{}),
+      ('coach_context', {'days': 40, 'include_series': true}),
+      ('get_status', <String, Object?>{}),
+    ]) {
+      final r = await c.request('tools/call', {'name': tool, 'arguments': args});
+      outputs.add(jsonEncode(r));
+    }
+    for (final uri in ['health://today', 'health://status']) {
+      outputs.add(jsonEncode(await c.request('resources/read', {'uri': uri})));
+    }
+    expect(outputs.join(), contains('running')); // the workouts are there
+    for (final o in outputs) {
+      expect(o, isNot(contains('Sampletown')));
+    }
+    // Nor in the cache on disk.
+    for (final f in f.store.root.listSync(recursive: true).whereType<File>()) {
+      expect(f.readAsStringSync(), isNot(contains('Sampletown')), reason: f.path);
+    }
   });
 
   test('sync_now goes through the guard', () async {

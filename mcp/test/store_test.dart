@@ -166,6 +166,48 @@ void main() {
       expect(importGdprZipBytes(bigZip(5, 10), limits: const GdprLimits(maxEntries: 5)).filesParsed, 5);
     });
 
+    test('GDPR activity names are parsed by analytics but never cached or shown', () async {
+      final a = Archive();
+      void add(String name, Object json) {
+        final bytes = utf8.encode(jsonEncode(json));
+        a.addFile(ArchiveFile(name, bytes.length, bytes));
+      }
+
+      add('DI_CONNECT/DI-Connect-Fitness/user_0_summarizedActivities.json', [
+        {
+          'summarizedActivitiesExport': [
+            {
+              'activityId': 77,
+              'name': 'Sampletown Running',
+              'activityType': 'running',
+              'startTimeGmt': DateTime.utc(2026, 12, 12, 17).millisecondsSinceEpoch.toDouble(),
+              'duration': 2700000.0,
+              'distance': 810000.0,
+              'avgHr': 148.0,
+            },
+          ],
+        },
+      ]);
+      final bytes = ZipEncoder().encode(a);
+      final res = importGdprZipBytes(bytes);
+      final w = res.days.expand((d) => d.input.workouts).single;
+      expect(w.activityName, 'Sampletown Running'); // analytics does parse it
+      expect(jsonEncode(res.days.map((d) => d.toJson()).toList()), isNot(contains('Sampletown')));
+
+      final f = makeFixture(days: 1);
+      addTearDown(f.dispose);
+      final path = '${f.dir.path}/export.zip';
+      File(path).writeAsBytesSync(bytes);
+      await f.service.importGdpr(path);
+      final out = jsonEncode([
+        await f.service.getWorkouts(30),
+        await f.service.getDay('2026-12-12'),
+        await f.service.coachContext(days: 30, includeSeries: true),
+      ]);
+      expect(out, contains('running'));
+      expect(out, isNot(contains('Sampletown')));
+    });
+
     test('import keeps Connect days unless overwrite', () async {
       final f = makeFixture(days: 35);
       addTearDown(f.dispose);
