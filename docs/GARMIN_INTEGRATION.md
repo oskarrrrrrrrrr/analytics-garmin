@@ -47,6 +47,42 @@ print(report.yearlySummaries.map((y) => y.toJson()).toList());
 | **Intervals.icu API** (official Garmin Connect sync bridge) | `GarminDayInput.fromIntervalsIcuJson` & `GarminWorkoutInput.fromIntervalsIcuJson` | Readiness, lnRMSSD, Workout TRIMP/Zones/Calories, CTL/ATL/TSB, Illness CUSUM, Anomaly, Sleep Debt, Percentiles, Journal Correlations, Monthly/Yearly Rollups *(daily 0–21 waking strain abstains unless 2-min HR stream is also supplied)* |
 | **Garmin GDPR Bulk Export / Gadgetbridge `.FIT`** | `parseGarminGdprExport(...)` + direct `GarminDayInput` / `GarminWorkoutInput` constructors | Full historical backfill across months & years (`UDSFile`, `sleepData` incl. Sleep Score & naps, `hrv`, `summarizedActivities` with local date & UTC offset inference), plus chest-strap `hrvTime` whenever `.FIT` contains RR intervals |
 
+## Garmin detail fields (carried through, not computed)
+
+Optional values Garmin reports and OpenStrap passes through unchanged. Both
+`GarminDayInput.fromGarminConnectJson` and `parseGarminGdprExport` read them
+with the same `fromGarminJson` factories (`lib/src/garmin/details.dart`), so
+both routes deliver identical fields. Every field is nullable; a group is
+`null` when Garmin sent none of its fields (old data), and implausible values
+are dropped, not clamped. `GarminDayEvaluation` (from `evaluateGarminHistory`)
+carries the de-duplicated groups and adds `garmin_hrv` / `garmin_sleep` /
+`garmin_daily` to `toJson()` only when present. Each group has
+`toJson()`/`fromJson()` for persistence and `mergedWith()` for duplicate days.
+
+| Dart API | Garmin source (Connect · GDPR) | Coach `v_metric` key |
+|---|---|---|
+| `GarminDayInput.hrvDetails` → `GarminHrvDetails.status` (`balanced`/`unbalanced`/`low`/`poor`), `.statusCode` (poor 0 … balanced 3) | `hrvSummary.status` | `garmin_hrv_status` (code) |
+| `.weeklyAvgMs`, `.lastNight5MinHighMs` | `hrvSummary.weeklyAvg`, `.lastNight5MinHigh` | `hrv_weekly_avg`, `hrv_last_night_5min_high` |
+| `.baselineLowUpperMs`, `.baselineBalancedLowMs`, `.baselineBalancedUpperMs` | `hrvSummary.baseline.lowUpper/balancedLow/balancedUpper` | `hrv_baseline_low_upper`, `hrv_baseline_balanced_low`, `hrv_baseline_balanced_upper` |
+| `GarminDayInput.sleepDetails` → `GarminSleepDetails.respRateLowest/respRateHighest` (average stays `GarminDayInput.respRate`) | `lowestRespirationValue`/`highestRespirationValue` · GDPR `lowestRespiration`/`highestRespiration` | `sleep_resp_min`, `sleep_resp_max` |
+| `.spo2Lowest` (average stays `GarminDayInput.spo2Avg`) | `lowestSpO2Value` · GDPR `spo2SleepSummary.lowestSPO2` | `sleep_spo2_min` |
+| `.avgSleepStress`, `.restlessMomentsCount` | `avgSleepStress`, `restlessMomentsCount` (DTO or wrapper) | `sleep_stress_avg`, `restless_moments` |
+| `.subScores` → `GarminSleepSubScores.duration/quality/recovery/rem/deep/light/awakeningsCount/awakeTime/restfulness/interruptions/stress` (0..100) and `.qualifiers` (`{component: 'GOOD'}`) | GDPR `sleepScores.durationScore`, `qualityScore`, …; Connect `sleepScores.<component>.qualifierKey` (Connect has no numeric sub-scores) | `garmin_sleep_<name>_score` (snake_case name) |
+| `GarminDayInput.dailyDetails` → `GarminDailyDetails.bodyBatteryCharged/bodyBatteryDrained/bodyBatteryAtWake` | `bodyBatteryChargedValue`/`DrainedValue`/`AtWakeTime` · GDPR `bodyBattery.chargedValue/drainedValue`, stat `WAKEUP`/`ATWAKE` (**unconfirmed** stat names, not seen in a real export yet) | `body_battery_charged`, `body_battery_drained`, `body_battery_at_wake` |
+| `.stressRestSec/stressLowSec/stressMediumSec/stressHighSec` | `restStressDuration`, … · GDPR `allDayStress.aggregatorList[TOTAL].restDuration`, … | `stress_rest_sec`, `stress_low_sec`, `stress_medium_sec`, `stress_high_sec` |
+| `.intensityMinutesModerate/intensityMinutesVigorous` | `moderateIntensityMinutes`, `vigorousIntensityMinutes` | `intensity_min_moderate`, `intensity_min_vigorous` |
+| `.floorsClimbed` | `floorsAscended`, else `floorsAscendedInMeters / 3.048` | `floors_climbed` |
+| `GarminWorkoutInput` / `GarminWorkoutSummary` `.activityName` (Dart only, never in `toJson` or the coach export: Garmin auto-names reveal the home city), `.elevationGainM`, `.averageSpeedMps`, `.aerobicTrainingEffect`, `.anaerobicTrainingEffect`, `.vo2MaxValue` | `activityName`, `elevationGain` (m), `averageSpeed` (m/s), `aerobicTrainingEffect`, `anaerobicTrainingEffect`, `vO2MaxValue` · GDPR `name`, `elevationGain` (cm), `avgSpeed` (cm/ms) | `v_sessions` extra columns `elevation_gain_m`, `average_speed_mps`, `aerobic_te`, `anaerobic_te`, `vo2max` (only when present) |
+
+New parser: `GarminWorkoutInput.tryFromGarminConnectJson` reads one Connect
+activity object (`activityType.typeKey`, `startTimeGMT`, `duration` in s) and
+returns null without a start time; `fromGarminConnectJson` throws instead.
+Garmin's `-1` "no data" placeholder counts as missing. `fromJson` applies the
+same plausibility ranges as the parsers. In the GDPR export, sleep details
+come only from the longest session of a date.
+`GarminDayInput.hasObservations` is unchanged: detail fields alone do not make
+a day count as observed.
+
 ## Hardening & performance
 
 - **Physiological bounds & outlier rejection:** All parsers and adapters reject non-finite values, BLE sentinels (`255` bpm), negative durations, and out-of-range spikes (`HR 25..240`, `RHR 25..160`, `HRV 1..350 ms`, `Resp 4..60 /min`, `SpO2 50..100 %`, `SkinTemp Δ -5..+5 °C`) while coercing stringified numbers (`"54.0"`) cleanly.

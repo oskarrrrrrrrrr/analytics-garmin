@@ -122,6 +122,12 @@ class GarminDayEvaluation {
   final List<GarminWorkoutSummary> workouts;
   final double wakingHrCoverage;
 
+  /// Garmin's own values carried through unchanged from the (de-duplicated)
+  /// input day. Null when Garmin sent none (old data, other sources).
+  final GarminHrvDetails? hrvDetails;
+  final GarminSleepDetails? sleepDetails;
+  final GarminDailyDetails? dailyDetails;
+
   const GarminDayEvaluation({
     required this.date,
     required this.nightly,
@@ -144,6 +150,9 @@ class GarminDayEvaluation {
     required this.percentiles,
     required this.workouts,
     required this.wakingHrCoverage,
+    this.hrvDetails,
+    this.sleepDetails,
+    this.dailyDetails,
   });
 
   Map<String, dynamic> toJson() => {
@@ -170,6 +179,9 @@ class GarminDayEvaluation {
         'temp_illness': tempIllness.toJson(),
         'percentiles': percentiles.toJson(),
         'workouts': [for (final w in workouts) w.toJson()],
+        if (hrvDetails != null) 'garmin_hrv': hrvDetails!.toJson(),
+        if (sleepDetails != null) 'garmin_sleep': sleepDetails!.toJson(),
+        if (dailyDetails != null) 'garmin_daily': dailyDetails!.toJson(),
       };
 }
 
@@ -772,6 +784,9 @@ GarminHistoryReport evaluateGarminHistory(
       percentiles: pcts,
       workouts: workoutSummaries,
       wakingHrCoverage: wakeHr.coverage,
+      hrvDetails: d.hrvDetails,
+      sleepDetails: d.sleepDetails,
+      dailyDetails: d.dailyDetails,
     ));
 
     readinessOutcome.add(readinessMetric.value?.score);
@@ -959,6 +974,11 @@ List<GarminDayInput> _deduplicateAndSortDays(List<GarminDayInput> rawDays) {
         bodyBatteryMin: d.bodyBatteryMin ?? prev.bodyBatteryMin,
         bodyBatteryMax: d.bodyBatteryMax ?? prev.bodyBatteryMax,
         steps: d.steps ?? prev.steps,
+        hrvDetails: d.hrvDetails?.mergedWith(prev.hrvDetails) ?? prev.hrvDetails,
+        sleepDetails:
+            d.sleepDetails?.mergedWith(prev.sleepDetails) ?? prev.sleepDetails,
+        dailyDetails:
+            d.dailyDetails?.mergedWith(prev.dailyDetails) ?? prev.dailyDetails,
         sleep: (d.sleep?.effectiveSleepSec ?? 0) > 0 ? d.sleep : prev.sleep,
         naps: d.naps.isNotEmpty ? d.naps : prev.naps,
         workouts: d.workouts.isNotEmpty ? d.workouts : prev.workouts,
