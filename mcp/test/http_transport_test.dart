@@ -111,4 +111,17 @@ void main() {
     expect(j.statusCode, 400);
     expect(jsonDecode(j.body)['error']['code'], -32700);
   });
+
+  // Keep last: it fills the failure log for 127.0.0.1.
+  test('a flood of wrong tokens is throttled but cannot lock out the right one', () async {
+    for (var i = 0; i < 25; i++) {
+      await http.post(url, headers: headers(auth: 'Bearer wrong-$i'), body: rpc(1, 'ping'));
+    }
+    final w = await http.post(url, headers: headers(auth: 'Bearer wrong'), body: rpc(1, 'ping'));
+    expect(w.statusCode, 429);
+    expect(w.headers['retry-after'], isNotNull);
+    final sid = await initialize();
+    final ok = await http.post(url, headers: headers(session: sid), body: rpc(2, 'ping'));
+    expect(ok.statusCode, 200);
+  });
 }

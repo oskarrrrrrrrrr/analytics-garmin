@@ -125,7 +125,12 @@ class McpHttpServer {
     if (origin != null && !config.allowedOrigins.contains(origin)) {
       return _reply(res, HttpStatus.forbidden, 'origin not allowed');
     }
-    if (!_authorized(req)) {
+    final auth = _authorize(req);
+    if (auth == _Auth.throttled) {
+      res.headers.set('Retry-After', '600');
+      return _reply(res, HttpStatus.tooManyRequests, 'too many failed attempts');
+    }
+    if (auth == _Auth.denied) {
       res.headers.set('WWW-Authenticate', 'Bearer realm="health-mcp"');
       return _reply(res, HttpStatus.unauthorized, 'unauthorized');
     }
@@ -146,20 +151,35 @@ class McpHttpServer {
     }
   }
 
-  bool _authorized(HttpRequest req) {
+  /// The right token is always accepted, even from an address that is being
+  /// throttled: behind a reverse proxy every client shares one address, and a
+  /// lockout would let anyone shut the real client out. The 256-bit token
+  /// makes guessing hopeless anyway; the brake only cuts off floods of wrong
+  /// tokens (429 instead of 401) and keeps the failure log bounded.
+  _Auth _authorize(HttpRequest req) {
     final token = config.bearerToken;
-    if (token == null) return config.allowNoAuth && config.host.isLoopback;
+    if (token == null) {
+      return config.allowNoAuth && config.host.isLoopback
+          ? _Auth.ok
+          : _Auth.denied;
+    }
+    final header = req.headers.value(HttpHeaders.authorizationHeader) ?? '';
+    if (header.startsWith('Bearer ') &&
+        _constantTimeEquals(header.substring(7).trim(), token)) {
+      return _Auth.ok;
+    }
     final ip = req.connectionInfo?.remoteAddress.address ?? '?';
     final now = DateTime.now();
-    final fails = (_authFailures[ip] ?? [])
-      ..removeWhere((t) => now.difference(t) > const Duration(minutes: 10));
-    if (fails.length >= 20) return false; // simple brute-force brake
-    final header = req.headers.value(HttpHeaders.authorizationHeader) ?? '';
-    final ok = header.startsWith('Bearer ') && _constantTimeEquals(header.substring(7).trim(), token);
-    if (!ok) {
+    _authFailures.removeWhere((_, ts) {
+      ts.removeWhere((t) => now.difference(t) > const Duration(minutes: 10));
+      return ts.isEmpty;
+    });
+    final fails = _authFailures[ip] ?? [];
+    if (fails.length >= 20) return _Auth.throttled;
+    if (_authFailures.length < 1024 || _authFailures.containsKey(ip)) {
       _authFailures[ip] = fails..add(now);
     }
-    return ok;
+    return _Auth.denied;
   }
 
   Future<void> _post(HttpRequest req) async {
@@ -287,3 +307,5 @@ String _randomHex(int bytes) {
 
 /// A new random bearer token (256 bits, hex).
 String generateBearerToken() => _randomHex(32);
+
+enum _Auth { ok, denied, throttled }
