@@ -323,6 +323,12 @@ class GarminSleepDetails {
   /// Number of restless moments (`restlessMomentsCount`).
   final int? restlessMomentsCount;
 
+  /// Body Battery change over the sleep window, in points
+  /// (`bodyBatteryChange`, DTO or wrapper). Usually positive (charge); it can
+  /// be negative after a poor night. Unlike `GarminDailyDetails`'
+  /// all-day `bodyBatteryCharged`, this covers the sleep window only.
+  final double? bodyBatteryChange;
+
   /// Garmin sleep sub-scores, null when the payload carries none.
   final GarminSleepSubScores? subScores;
 
@@ -332,6 +338,7 @@ class GarminSleepDetails {
     this.spo2Lowest,
     this.avgSleepStress,
     this.restlessMomentsCount,
+    this.bodyBatteryChange,
     this.subScores,
   });
 
@@ -341,6 +348,7 @@ class GarminSleepDetails {
       spo2Lowest == null &&
       avgSleepStress == null &&
       restlessMomentsCount == null &&
+      bodyBatteryChange == null &&
       (subScores?.isEmpty ?? true);
 
   /// Parse a Garmin sleep DTO (or a payload wrapping it under
@@ -371,6 +379,7 @@ class GarminSleepDetails {
       avgSleepStress: _stress(any(['avgSleepStress', 'averageSleepStress'])),
       restlessMomentsCount:
           _restless(any(['restlessMomentsCount', 'restlessMoments'])),
+      bodyBatteryChange: _bbChange(any(['bodyBatteryChange'])),
       subScores: GarminSleepSubScores.fromGarminJson(scores),
     );
     return d.isEmpty ? null : d;
@@ -384,6 +393,7 @@ class GarminSleepDetails {
           spo2Lowest: spo2Lowest ?? o.spo2Lowest,
           avgSleepStress: avgSleepStress ?? o.avgSleepStress,
           restlessMomentsCount: restlessMomentsCount ?? o.restlessMomentsCount,
+          bodyBatteryChange: bodyBatteryChange ?? o.bodyBatteryChange,
           subScores: subScores?.mergedWith(o.subScores) ?? o.subScores,
         );
 
@@ -394,6 +404,7 @@ class GarminSleepDetails {
           'sleep_spo2_min': spo2Lowest,
           'sleep_stress_avg': avgSleepStress,
           'restless_moments': restlessMomentsCount?.toDouble(),
+          'sleep_body_battery_change': bodyBatteryChange,
         }),
         ...?subScores?.toCoachMetrics(),
       };
@@ -404,6 +415,7 @@ class GarminSleepDetails {
           'resp_rate_highest': respRateHighest,
           'spo2_lowest': spo2Lowest,
           'avg_sleep_stress': avgSleepStress,
+          'body_battery_change': bodyBatteryChange,
         }),
         if (restlessMomentsCount != null)
           'restless_moments_count': restlessMomentsCount,
@@ -419,6 +431,7 @@ class GarminSleepDetails {
       spo2Lowest: _spo2(json['spo2_lowest']),
       avgSleepStress: _stress(json['avg_sleep_stress']),
       restlessMomentsCount: _restless(json['restless_moments_count']),
+      bodyBatteryChange: _bbChange(json['body_battery_change']),
       subScores: GarminSleepSubScores.fromJson(
         json['sub_scores'] is Map ? json['sub_scores'] as Map : null,
       ),
@@ -641,6 +654,7 @@ double? _resp(Object? v) => _range(_dbl(v), 4.0, 60.0);
 double? _spo2(Object? v) => _range(_dbl(v), 50.0, 100.0);
 double? _stress(Object? v) => _range(_dbl(v), 0.0, 100.0);
 double? _bb(Object? v) => _range(_dbl(v), 0.0, 100.0);
+double? _bbChange(Object? v) => _range(_dbl(v), -100.0, 100.0);
 double? _floors(Object? v) => _range(_dbl(v), 0.0, 2000.0);
 int? _restless(Object? v) => _intIn(v, 0, 2000);
 int? _secs(Object? v) => _intIn(v, 0, 86400);

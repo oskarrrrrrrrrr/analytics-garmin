@@ -1105,6 +1105,102 @@ void main() {
       expect(n.hrvMs, 50);
       expect(n.alcohol, isTrue);
       expect(n.bodyBatteryCharge, isNull);
+      expect(n.sleepStress, isNull);
+    });
+
+    test('fromGarminDay reads the sleep-only support signals from details', () {
+      final n = KoerperNight.fromGarminDay(
+        const GarminDayInput(
+          date: '2026-12-14',
+          spo2Avg: 95,
+          stressAvg: 33,
+          sleepDetails: GarminSleepDetails(
+            avgSleepStress: 14,
+            bodyBatteryChange: 52,
+            spo2Lowest: 89,
+          ),
+          dailyDetails: GarminDailyDetails(bodyBatteryCharged: 70),
+        ),
+      );
+      expect(n.sleepStress, 14);
+      expect(n.bodyBatteryCharge, 52);
+      // The lowest value never replaces the nightly average.
+      expect(n.spo2, 95);
+    });
+
+    test('fromGarminDay never uses all-day values as sleep signals', () {
+      final n = KoerperNight.fromGarminDay(
+        const GarminDayInput(
+          date: '2026-12-14',
+          stressAvg: 33,
+          sleepDetails: GarminSleepDetails(restlessMomentsCount: 20),
+          dailyDetails: GarminDailyDetails(
+            bodyBatteryCharged: 70,
+            bodyBatteryAtWake: 80,
+          ),
+        ),
+      );
+      expect(n.sleepStress, isNull);
+      expect(n.bodyBatteryCharge, isNull);
+    });
+
+    test('explicit support arguments win over the details', () {
+      final n = KoerperNight.fromGarminDay(
+        const GarminDayInput(
+          date: '2026-12-14',
+          sleepDetails: GarminSleepDetails(
+            avgSleepStress: 14,
+            bodyBatteryChange: 52,
+          ),
+        ),
+        bodyBatteryCharge: 40,
+        sleepStress: 22,
+      );
+      expect(n.bodyBatteryCharge, 40);
+      expect(n.sleepStress, 22);
+    });
+
+    test('sleep bodyBatteryChange is parsed, merged and persisted', () {
+      final d = GarminSleepDetails.fromGarminJson({
+        'dailySleepDTO': {'avgSleepStress': 15.0},
+        'bodyBatteryChange': 48,
+      })!;
+      expect(d.bodyBatteryChange, 48.0);
+      expect(GarminSleepDetails.fromJson(d.toJson())!.bodyBatteryChange, 48.0);
+      expect(d.toCoachMetrics()['sleep_body_battery_change'], 48.0);
+      expect(
+          const GarminSleepDetails(avgSleepStress: 10)
+              .mergedWith(d)
+              .bodyBatteryChange,
+          48.0);
+      // Implausible values are dropped, not clamped.
+      expect(
+          GarminSleepDetails.fromGarminJson({'bodyBatteryChange': 140}), isNull);
+    });
+
+    test('a night series built from detailed days feeds the support signals',
+        () {
+      final days = [
+        for (var i = 0; i < 40; i++)
+          GarminDayInput(
+            date: DateTime.utc(2026, 10, 1)
+                .add(Duration(days: i))
+                .toIso8601String()
+                .substring(0, 10),
+            restingHr: 52.0 + (i % 3),
+            respRate: 14.0 + (i % 2) * 0.4,
+            hrvNightlyMs: 55.0 + (i % 4),
+            sleepDetails: GarminSleepDetails(
+              avgSleepStress: 15.0 + (i % 5),
+              bodyBatteryChange: 50.0 + (i % 7),
+            ),
+          ),
+      ];
+      final nights = [for (final d in days) KoerperNight.fromGarminDay(d)];
+      expect(nights.every((n) => n.sleepStress != null), isTrue);
+      expect(nights.every((n) => n.bodyBatteryCharge != null), isTrue);
+      final json = koerperCheckSeries(nights).last.toJson();
+      expect(json, isA<Map<String, dynamic>>());
     });
 
     test('toJson is encodable and carries the verdict', () {

@@ -204,10 +204,21 @@ class KoerperNight {
 
   /// Map a [GarminDayInput] onto a Körper-Check night.
   ///
-  /// Garmin's day summary carries no overnight Body Battery charge and only an
-  /// all-day stress average, so those two support signals stay null unless
-  /// the caller passes them. HRV falls back to the median of the 5-min
-  /// overnight readings when the nightly average is absent.
+  /// The two support signals use sleep-only values: Body Battery charge from
+  /// the sleep payload's `bodyBatteryChange`
+  /// (`GarminSleepDetails.bodyBatteryChange`) and sleep stress from
+  /// `GarminSleepDetails.avgSleepStress`. Garmin's all-day values
+  /// (`GarminDailyDetails.bodyBatteryCharged`, `GarminDayInput.stressAvg`) are
+  /// deliberately NOT used: they mix in the waking day and would shift the
+  /// baseline. Explicit [bodyBatteryCharge] / [sleepStress] arguments win.
+  /// Days without sleep details keep both signals null, as before.
+  ///
+  /// SpO₂ stays [GarminDayInput.spo2Avg]: both parsers already prefer the
+  /// sleep average there and the details carry no separate sleep average
+  /// (only the lowest value).
+  ///
+  /// HRV falls back to the median of the 5-min overnight readings when the
+  /// nightly average is absent.
   factory KoerperNight.fromGarminDay(
     GarminDayInput d, {
     double? bodyBatteryCharge,
@@ -233,8 +244,9 @@ class KoerperNight {
       skinTempDev: d.skinTempDeltaC,
       hrvMs: hrv,
       spo2: d.spo2Avg,
-      bodyBatteryCharge: bodyBatteryCharge,
-      sleepStress: sleepStress,
+      bodyBatteryCharge:
+          bodyBatteryCharge ?? d.sleepDetails?.bodyBatteryChange,
+      sleepStress: sleepStress ?? d.sleepDetails?.avgSleepStress,
       markedSick: markedSick,
       priorDayTrainingLoad: priorDayTrainingLoad,
       alcohol: alcohol,
