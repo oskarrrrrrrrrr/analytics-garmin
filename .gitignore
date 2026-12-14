@@ -15,6 +15,19 @@ pubspec_overrides.yaml
 # Lives under ~/data/illness-validation/ only — never commit raw or derived
 # participant data. Safety net in case someone copies it into the tree.
 /data/
+**/data/illness-validation/
+**/illness-validation/
 **/illness-validation-data/
 *.illness.csv
 tool/illness_validation/out/
+# Real file and folder names of the downloads and derived files, anywhere:
+**/COVID-19-Wearables/
+**/COVID-19-Wearables*.zip
+**/COVID-19-Phase2*/
+**/welltory/
+**/hrv-covid19/
+nights.csv
+nights_*.csv
+labels.csv
+supp*.csv
+*.xlsx

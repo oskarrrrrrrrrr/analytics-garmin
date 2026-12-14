@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
+import '../../tool/illness_validation/src/engine_api.dart';
+import '../../tool/illness_validation/src/engine_detector.dart';
 import '../../tool/illness_validation/src/metrics.dart';
 import '../../tool/illness_validation/src/model.dart';
 import '../../tool/illness_validation/src/reference_detector.dart';
@@ -29,6 +31,13 @@ class _FixedDetector implements IllnessDetector {
             baselineReady: true,
           ),
       ];
+}
+
+/// Different alert days per participant index (for LOPO tests).
+class _PerParticipant {
+  final Map<int, Set<int>> days;
+  _PerParticipant(this.days);
+  IllnessDetector forIndex(int i) => _FixedDetector(days[i] ?? const {});
 }
 
 void main() {
@@ -167,6 +176,204 @@ void main() {
       final r = evaluate([p], _FixedDetector({1030}));
       expect(r.participants, 0);
       expect(r.healthyNights + r.positiveNights, 0);
+    });
+  });
+
+  group('chance baseline', () {
+    Participant sick(int onset) => Participant(
+        id: 's', nights: _flat(200, 60), onsets: [onset], healthy: false);
+
+    test('always-alerting detector has zero lift', () {
+      final all = {for (var d = 1000; d < 1200; d++) d};
+      final c = chanceBaseline([sick(1100)], _FixedDetector(all),
+          permutations: 50, bootstrap: 100);
+      expect(c.episodes, 1);
+      expect(c.observed, 1);
+      expect(c.chance, 1);
+      expect(c.lift, 0);
+    });
+
+    test('alert only near onset has lift 1, deterministic', () {
+      final c = chanceBaseline([sick(1100)], _FixedDetector({1098}),
+          permutations: 50, bootstrap: 100);
+      expect(c.lift, 1);
+      expect(c.leadDays, [2]);
+      final again = chanceBaseline([sick(1100)], _FixedDetector({1098}),
+          permutations: 50, bootstrap: 100);
+      expect(again.chance, c.chance);
+    });
+
+    test('fresh mode ignores a run that began before the window', () {
+      // Run 1090..1095 starts before the window [1093, 1103].
+      final run = {for (var d = 1090; d <= 1095; d++) d};
+      final any = chanceBaseline([sick(1100)], _FixedDetector(run),
+          permutations: 20, bootstrap: 20);
+      final fresh = chanceBaseline([sick(1100)], _FixedDetector(run),
+          fresh: true, permutations: 20, bootstrap: 20);
+      expect(any.leadDays, [7]);
+      expect(fresh.observed, 0);
+      // A second run starting inside the window counts in fresh mode.
+      final fresh2 = chanceBaseline(
+          [sick(1100)], _FixedDetector({...run, 1099}),
+          fresh: true, permutations: 20, bootstrap: 20);
+      expect(fresh2.leadDays, [1]);
+    });
+  });
+
+  group('engine adapter mapping', () {
+    test('NightlyFeatures → KoerperNight', () {
+      final k = toEngineNight(NightlyFeatures(
+          day: parseIsoDay('2024-03-05'),
+          restingHr: 55,
+          respiratoryRate: 14.5,
+          skinTempDelta: 0.3,
+          hrv: 48,
+          spo2: 96,
+          sick: true));
+      expect(k.date, '2024-03-05');
+      expect([k.restingHr, k.respRate, k.skinTempDev, k.hrvMs, k.spo2],
+          [55, 14.5, 0.3, 48, 96]);
+      expect(k.markedSick, isTrue);
+    });
+
+    test('KoerperLight → NightVerdict', () {
+      NightVerdict v(KoerperLight? l) => fromEngineDay(
+          7, l == null ? null : KoerperCheckDay(date: 'x', light: l));
+      expect(v(KoerperLight.learning).baselineReady, isFalse);
+      expect(v(KoerperLight.noData).baselineReady, isFalse);
+      expect(v(null).baselineReady, isFalse);
+      expect(v(KoerperLight.green).level, AlertLevel.green);
+      expect(v(KoerperLight.yellow).level, AlertLevel.yellow);
+      expect(v(KoerperLight.red).level, AlertLevel.red);
+      expect(v(KoerperLight.red).baselineReady, isTrue);
+    });
+
+    test('stub engine fails loudly until the real engine is merged', () {
+      expect(() => const EngineDetector().evaluate(_flat(3, 60)),
+          throwsUnsupportedError);
+    });
+  });
+
+  group('review fixes', () {
+    Participant sick(int onset, {int n = 200}) => Participant(
+        id: 's', nights: _flat(n, 60), onsets: [onset], healthy: false);
+
+    test('a missing night inside an alert run does not split it', () {
+      final nights = _flat(60, 60, start: 1000)
+        ..removeWhere((n) => n.day == 1032);
+      final healthy =
+          Participant(id: 'h', nights: nights, onsets: const [], healthy: true);
+      final r = evaluate([healthy], _FixedDetector({1030, 1031, 1033, 1034}));
+      expect(r.healthyFalseAlarms, 1);
+      // A scored green night in between does split it.
+      final r2 = evaluate([healthy], _FixedDetector({1030, 1031, 1034}));
+      expect(r2.healthyFalseAlarms, 2);
+      // A gap of three missing nights is not bridged.
+      final gappy = _flat(60, 60)
+        ..removeWhere((n) => n.day >= 1032 && n.day <= 1034);
+      final r3 = evaluate(
+          [Participant(id: 'g', nights: gappy, onsets: const [], healthy: true)],
+          _FixedDetector({1031, 1035}));
+      expect(r3.healthyFalseAlarms, 2);
+    });
+
+    test('a run starting at -8 is a hit, not also a false alarm', () {
+      final r = evaluate([sick(1100)], _FixedDetector({1092, 1093, 1094}));
+      expect(r.hits, 1);
+      expect(r.freshHits, 0);
+      expect(r.positiveFalseAlarms, 0);
+    });
+
+    test('early = run start in [-7, -1]', () {
+      expect(evaluate([sick(1100)], _FixedDetector({1097})).earlyHits, 1);
+      expect(evaluate([sick(1100)], _FixedDetector({1100})).earlyHits, 0);
+    });
+
+    test('Wilson interval', () {
+      final (lo, hi) = wilson(31, 40);
+      expect(lo, closeTo(0.6246, 1e-3));
+      expect(hi, closeTo(0.8762, 1e-3));
+      final (lo0, hi0) = wilson(0, 10);
+      expect(lo0, closeTo(0, 1e-12));
+      expect(hi0, closeTo(0.2775, 1e-3));
+    });
+
+    test('LOPO evaluates each participant with a cell chosen without it', () {
+      // Two cells; cell B is perfect on participant 0 only, so in-sample it
+      // wins, but the fold that holds out participant 0 must pick cell A.
+      final ps = [sick(1100), sick(1100), sick(1100)];
+      final a = participantStats(ps, _FixedDetector({1099}), alertAt: AlertLevel.yellow);
+      final bDet = _PerParticipant({0: {1099}});
+      final b = [
+        for (var i = 0; i < 3; i++)
+          participantStat(ps[i], bDet.forIndex(i), AlertLevel.yellow),
+      ];
+      // Make A worse in aggregate: only participant 1 and 2 are hits under A,
+      // participant 0 is not.
+      final a2 = [
+        participantStat(ps[0], _FixedDetector({}), AlertLevel.yellow),
+        a[1],
+        a[2],
+      ];
+      final res = leaveOneParticipantOut(
+          [GridCell('A', a2), GridCell('B', b)], faCap: 100);
+      expect(res.inSampleChoice, 'A'); // 2/3 vs 1/3
+      expect(res.heldOut.length, 3);
+      expect(res.chosenCount['A'], 3);
+      expect(aggregate(res.heldOut).hits, 2);
+    });
+
+    test('overlapping HR files are deduplicated by timestamp', () {
+      final dir = Directory.systemTemp.createTempSync('illness_dedupe');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      // 40 minutes asleep 01:00–01:40, present in BOTH files (identical
+      // samples). Deduplicated that is 40 distinct minutes < 60 → no night.
+      final hr = StringBuffer('"user","datetime","heartrate"\n');
+      for (var m = 0; m < 40; m++) {
+        hr.writeln('"CCCCCCC","2024-02-02 01:${m.toString().padLeft(2, '0')}:00",52');
+      }
+      File('${dir.path}/CCCCCCC_hr.csv').writeAsStringSync(hr.toString());
+      File('${dir.path}/CCCCCCC_hr_longterm.csv').writeAsStringSync(hr.toString());
+      File('${dir.path}/CCCCCCC_1_hr.csv').writeAsStringSync(hr.toString());
+      File('${dir.path}/CCCCCCC_sleep.csv').writeAsStringSync(
+          '"user","datetime","stage_duration","stage"\n'
+          '"CCCCCCC","2024-02-02 01:00:00",3600,"deep"\n');
+      final g = groupFiles(dir);
+      expect(g['CCCCCCC']!['hr']!.length, 3);
+      expect(extractParticipant('CCCCCCC', g['CCCCCCC']!), isEmpty);
+      // 15-s samples over 70 minutes = 280 samples but 70 distinct minutes;
+      // the per-minute median must not be skewed by sampling rate.
+      final lt = StringBuffer('"user","datetime","heartrate"\n');
+      for (var s = 0; s < 70 * 60; s += 15) {
+        final m = s ~/ 60;
+        final t = '2024-02-03 0${1 + m ~/ 60}:${(m % 60).toString().padLeft(2, '0')}:'
+            '${(s % 60).toString().padLeft(2, '0')}';
+        lt.writeln('"CCCCCCC","$t",${s % 60 == 0 ? 60 : 50}');
+      }
+      File('${dir.path}/CCCCCCC_hr_longterm.csv').writeAsStringSync(lt.toString());
+      File('${dir.path}/CCCCCCC_sleep.csv').writeAsStringSync(
+          '"user","datetime","stage_duration","stage"\n'
+          '"CCCCCCC","2024-02-03 01:00:00",4200,"light"\n');
+      final rows = extractParticipant('CCCCCCC', groupFiles(dir)['CCCCCCC']!);
+      expect(rows.single.samples, 70); // distinct minutes
+      expect(rows.single.rhr, 52.5); // mean of 60,50,50,50 per minute
+    });
+
+    test('readNights rejects duplicate (participant, day) rows', () {
+      final dir = Directory.systemTemp.createTempSync('illness_dup');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final f = File('${dir.path}/n.csv')
+        ..writeAsStringSync('participant,night,rhr,source,minutes\n'
+            'A,2024-01-01,50,sleep,90\nA,2024-01-01,51,sleep,90\n');
+      expect(() => readNights(f), throwsFormatException);
+    });
+
+    test('sick flag covers onset..+21, not the pre-onset nights', () {
+      final nights = {'A': _flat(80, 60)};
+      final ps = buildParticipants(nights, {'A': [1040]});
+      final sickDays = [for (final n in ps.single.nights) if (n.sick) n.day];
+      expect(sickDays.first, 1040);
+      expect(sickDays.last, 1040 + illnessAfter);
     });
   });
 
