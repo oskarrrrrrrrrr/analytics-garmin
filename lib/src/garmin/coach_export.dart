@@ -99,6 +99,15 @@ class CoachSessionRow {
   final String source;
   final String? zoneMinJson;
 
+  /// Garmin activity extras; emitted in [toMap] only when present so the
+  /// base `v_sessions` columns stay unchanged for older data.
+  final String? activityName;
+  final double? elevationGainM;
+  final double? averageSpeedMps;
+  final double? aerobicTrainingEffect;
+  final double? anaerobicTrainingEffect;
+  final double? vo2MaxValue;
+
   const CoachSessionRow({
     required this.id,
     required this.startTs,
@@ -112,6 +121,12 @@ class CoachSessionRow {
     this.hrrBpm,
     this.source = kGarminDeviceFamily,
     this.zoneMinJson,
+    this.activityName,
+    this.elevationGainM,
+    this.averageSpeedMps,
+    this.aerobicTrainingEffect,
+    this.anaerobicTrainingEffect,
+    this.vo2MaxValue,
   });
 
   Map<String, Object?> toMap() => {
@@ -127,6 +142,15 @@ class CoachSessionRow {
         'hrr_bpm': hrrBpm == null ? null : round6(hrrBpm!),
         'source': source,
         'zone_min_json': zoneMinJson,
+        if (activityName != null) 'activity_name': activityName,
+        if (elevationGainM != null) 'elevation_gain_m': round6(elevationGainM!),
+        if (averageSpeedMps != null)
+          'average_speed_mps': round6(averageSpeedMps!),
+        if (aerobicTrainingEffect != null)
+          'aerobic_te': round6(aerobicTrainingEffect!),
+        if (anaerobicTrainingEffect != null)
+          'anaerobic_te': round6(anaerobicTrainingEffect!),
+        if (vo2MaxValue != null) 'vo2max': round6(vo2MaxValue!),
       };
 }
 
@@ -224,6 +248,13 @@ GarminCoachExport exportGarminDayForCoach({
   addMetric('garmin_training_readiness', input.garminTrainingReadiness);
   addMetric('body_battery_max', input.bodyBatteryMax);
   addMetric('body_battery_min', input.bodyBatteryMin);
+  for (final m in [
+    ...?input.hrvDetails?.toCoachMetrics().entries,
+    ...?input.sleepDetails?.toCoachMetrics().entries,
+    ...?input.dailyDetails?.toCoachMetrics().entries,
+  ]) {
+    addMetric(m.key, m.value);
+  }
 
   if (snapshot.hrStats != null) {
     addMetric('worn_min', snapshot.hrStats!.coveredWakingMinutes.toDouble());
@@ -353,6 +384,12 @@ GarminCoachExport exportGarminDayForCoach({
       zoneMinJson: zones != null
           ? jsonEncode([for (final s in zones.seconds) round6(s / 60.0)])
           : null,
+      activityName: w.activityName,
+      elevationGainM: w.elevationGainM,
+      averageSpeedMps: w.averageSpeedMps,
+      aerobicTrainingEffect: w.aerobicTrainingEffect,
+      anaerobicTrainingEffect: w.anaerobicTrainingEffect,
+      vo2MaxValue: w.vo2MaxValue,
     ));
   }
 
@@ -438,6 +475,14 @@ GarminCoachExport exportGarminHistoryForCoach({
     addMetric('garmin_training_readiness', inp?.garminTrainingReadiness);
     addMetric('body_battery_max', inp?.bodyBatteryMax);
     addMetric('body_battery_min', inp?.bodyBatteryMin);
+    // Prefer the evaluation's de-duplicated details; fall back to the raw day.
+    for (final m in [
+      ...?(ev.hrvDetails ?? inp?.hrvDetails)?.toCoachMetrics().entries,
+      ...?(ev.sleepDetails ?? inp?.sleepDetails)?.toCoachMetrics().entries,
+      ...?(ev.dailyDetails ?? inp?.dailyDetails)?.toCoachMetrics().entries,
+    ]) {
+      addMetric(m.key, m.value);
+    }
 
     final hyp = ev.sleep.value;
     final hasStageBreakdown = (inp?.sleep?.stages.isNotEmpty ?? false) ||
@@ -513,6 +558,12 @@ GarminCoachExport exportGarminHistoryForCoach({
         zoneMinJson: zones != null
             ? jsonEncode([for (final s in zones.seconds) round6(s / 60.0)])
             : null,
+        activityName: w.activityName,
+        elevationGainM: w.elevationGainM,
+        averageSpeedMps: w.averageSpeedMps,
+        aerobicTrainingEffect: w.aerobicTrainingEffect,
+        anaerobicTrainingEffect: w.anaerobicTrainingEffect,
+        vo2MaxValue: w.vo2MaxValue,
       ));
     }
   }

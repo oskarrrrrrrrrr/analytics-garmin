@@ -29,6 +29,9 @@ class _DayAccumulator {
   double? bodyBatteryMin;
   double? bodyBatteryMax;
   int? steps;
+  GarminHrvDetails? hrvDetails;
+  GarminSleepDetails? sleepDetails;
+  GarminDailyDetails? dailyDetails;
   GarminSleepInput? sleep;
   final List<GarminSleepInput> naps = [];
   final List<GarminWorkoutInput> workouts = [];
@@ -58,6 +61,9 @@ class _DayAccumulator {
       bodyBatteryMin: bodyBatteryMin,
       bodyBatteryMax: bodyBatteryMax,
       steps: steps,
+      hrvDetails: hrvDetails,
+      sleepDetails: sleepDetails,
+      dailyDetails: dailyDetails,
       sleep: sleep,
       naps: List<GarminSleepInput>.unmodifiable(naps),
       workouts: List<GarminWorkoutInput>.unmodifiable(workouts),
@@ -152,6 +158,11 @@ List<GarminDayInput> parseGarminGdprExport({
       60.0,
     );
     if (resp != null) acc.respRate ??= resp;
+
+    final daily = GarminDailyDetails.fromGarminJson(row);
+    if (daily != null) {
+      acc.dailyDetails = acc.dailyDetails?.mergedWith(daily) ?? daily;
+    }
   }
 
   // 2. *_sleepData.json — Nightly Sleep & Skin-Temp Deviation.
@@ -214,8 +225,14 @@ List<GarminDayInput> parseGarminGdprExport({
     // Keep the longest valid sleep session if multiple entries exist for a date.
     final prevSec = acc.sleep?.effectiveSleepSec ?? 0;
     final curSec = parsedSleep.effectiveSleepSec ?? 0;
+    final sleepDetails = GarminSleepDetails.fromGarminJson(row);
     if (acc.sleep == null || curSec > prevSec) {
       acc.sleep = parsedSleep;
+      if (sleepDetails != null) {
+        acc.sleepDetails = sleepDetails.mergedWith(acc.sleepDetails);
+      }
+    } else if (sleepDetails != null) {
+      acc.sleepDetails = acc.sleepDetails?.mergedWith(sleepDetails) ?? sleepDetails;
     }
 
     final napSec = _i(row['napTimeSeconds']);
@@ -274,6 +291,11 @@ List<GarminDayInput> parseGarminGdprExport({
       350.0,
     );
     if (nightly != null) acc.hrvNightlyMs = nightly;
+
+    final hrvDetails = GarminHrvDetails.fromGarminJson(summary);
+    if (hrvDetails != null) {
+      acc.hrvDetails = hrvDetails.mergedWith(acc.hrvDetails);
+    }
 
     final readings = row['hrvReadings'];
     if (readings is List) {
@@ -346,6 +368,10 @@ List<GarminDayInput> parseGarminGdprExport({
         ? null
         : (distCmOrM > 100000 ? distCmOrM / 100.0 : distCmOrM);
 
+    final extras = parseGarminActivityExtras(
+      act,
+      gdprUnits: act.containsKey('startTimeGmt'),
+    );
     final actId = act['activityId']?.toString();
     final acc = dayFor(date);
     if (actId != null && actId.isNotEmpty) {
@@ -361,6 +387,12 @@ List<GarminDayInput> parseGarminGdprExport({
       distanceMeters: distM,
       avgHr: _inRange(_d(act['avgHr']) ?? _d(act['averageHR']), 25.0, 240.0),
       maxHr: _inRange(_d(act['maxHr']) ?? _d(act['maxHR']), 25.0, 240.0),
+      activityName: extras.activityName,
+      elevationGainM: extras.elevationGainM,
+      averageSpeedMps: extras.averageSpeedMps,
+      aerobicTrainingEffect: extras.aerobicTrainingEffect,
+      anaerobicTrainingEffect: extras.anaerobicTrainingEffect,
+      vo2MaxValue: extras.vo2MaxValue,
     ));
   }
 

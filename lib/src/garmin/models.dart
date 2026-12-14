@@ -11,6 +11,9 @@
 
 import '../onehz/types.dart' show RrSeries, Sex;
 import '../onehz/workout/calories.dart' show WorkoutUserProfile;
+import 'details.dart';
+
+export 'details.dart';
 
 /// Canonical `deviceFamily` stamp for Garmin watch data ingested into
 /// `openstrap_analytics`.
@@ -225,6 +228,24 @@ class GarminWorkoutInput {
   final double? avgHr;
   final double? maxHr;
 
+  /// Garmin activity title (`activityName`; GDPR `name`).
+  final String? activityName;
+
+  /// Total ascent in metres (`elevationGain`; GDPR stores cm).
+  final double? elevationGainM;
+
+  /// Average speed in m/s (`averageSpeed`; GDPR `avgSpeed` in cm/ms).
+  final double? averageSpeedMps;
+
+  /// Garmin Training Effect, 0.0..5.0 (`aerobicTrainingEffect`,
+  /// `anaerobicTrainingEffect`).
+  final double? aerobicTrainingEffect;
+  final double? anaerobicTrainingEffect;
+
+  /// Garmin's VO2max estimate recorded with this activity (`vO2MaxValue`,
+  /// ml/kg/min). Informational.
+  final double? vo2MaxValue;
+
   const GarminWorkoutInput({
     this.id,
     required this.sport,
@@ -237,7 +258,55 @@ class GarminWorkoutInput {
     this.distanceMeters,
     this.avgHr,
     this.maxHr,
+    this.activityName,
+    this.elevationGainM,
+    this.averageSpeedMps,
+    this.aerobicTrainingEffect,
+    this.anaerobicTrainingEffect,
+    this.vo2MaxValue,
   });
+
+  /// Parse one Garmin Connect activity object (`/activitylist-service/
+  /// activities/search/activities` item or `/activity-service/activity/{id}`
+  /// summary). HR streams are not part of that payload; pass them in
+  /// [hrSeries] when fetched separately.
+  factory GarminWorkoutInput.fromGarminConnectJson(
+    Map<String, dynamic> json, {
+    List<GarminTimedValue> hrSeries = const [],
+  }) {
+    final summary = json['summaryDTO'] is Map
+        ? <String, dynamic>{...json, ...(json['summaryDTO'] as Map).cast<String, dynamic>()}
+        : json;
+    final startMs = _parseIsoOrMs(summary['startTimeGMT'], assumeUtc: true) ??
+        _parseIsoOrMs(summary['beginTimestamp'], assumeUtc: true) ??
+        _parseIsoOrMs(summary['startTimeLocal']) ??
+        0;
+    final durSec = _asDouble(summary['elapsedDuration']) ??
+        _asDouble(summary['duration']) ??
+        0.0;
+    final endMs = startMs + (durSec > 0 ? (durSec * 1000.0).round() : 0);
+    final type = summary['activityType'] ?? summary['activityTypeDTO'];
+    final rawSport =
+        (type is Map ? type['typeKey'] : type)?.toString().trim() ?? 'other';
+    final x = parseGarminActivityExtras(summary);
+    return GarminWorkoutInput(
+      id: (summary['activityId'] ?? json['activityId'])?.toString(),
+      sport: rawSport.isEmpty ? 'other' : rawSport,
+      startMs: startMs,
+      endMs: endMs,
+      hrSeries: hrSeries,
+      garminCaloriesKcal: _inRange(_asDouble(summary['calories']), 0.0, 20000.0),
+      distanceMeters: _inRange(_asDouble(summary['distance']), 0.0, 500000.0),
+      avgHr: _inRange(_asDouble(summary['averageHR']), 25.0, 240.0),
+      maxHr: _inRange(_asDouble(summary['maxHR']), 25.0, 240.0),
+      activityName: x.activityName,
+      elevationGainM: x.elevationGainM,
+      averageSpeedMps: x.averageSpeedMps,
+      aerobicTrainingEffect: x.aerobicTrainingEffect,
+      anaerobicTrainingEffect: x.anaerobicTrainingEffect,
+      vo2MaxValue: x.vo2MaxValue,
+    );
+  }
 
   /// Parse an Intervals.icu activity JSON (with optional `streams` map holding
   /// `time` in seconds and `heartrate` in bpm).
@@ -353,6 +422,19 @@ class GarminDayInput {
   /// Daily step count.
   final int? steps;
 
+  /// Garmin HRV status block (status, weekly average, baseline band,
+  /// 5-min high). Null when Garmin sent none.
+  final GarminHrvDetails? hrvDetails;
+
+  /// Overnight vitals and sleep extras (respiration avg/low/high, SpO2
+  /// avg/low, skin-temp deviation, sleep stress, restless moments, sleep
+  /// sub-scores). Null when Garmin sent none.
+  final GarminSleepDetails? sleepDetails;
+
+  /// Daily-summary extras (Body Battery charged/drained/at wake, stress
+  /// buckets, intensity minutes, floors). Null when Garmin sent none.
+  final GarminDailyDetails? dailyDetails;
+
   /// Optional main sleep session for this wake day.
   final GarminSleepInput? sleep;
 
@@ -395,6 +477,9 @@ class GarminDayInput {
     this.bodyBatteryMin,
     this.bodyBatteryMax,
     this.steps,
+    this.hrvDetails,
+    this.sleepDetails,
+    this.dailyDetails,
     this.sleep,
     this.naps = const [],
     this.workouts = const [],
@@ -580,6 +665,9 @@ class GarminDayInput {
       bodyBatteryMin: bbMin,
       bodyBatteryMax: bbMax,
       steps: steps,
+      hrvDetails: GarminHrvDetails.fromGarminJson(hrv),
+      sleepDetails: GarminSleepDetails.fromGarminJson(sleep),
+      dailyDetails: GarminDailyDetails.fromGarminJson(summary),
       sleep: parsedSleep,
       naps: naps,
       workouts: workouts,

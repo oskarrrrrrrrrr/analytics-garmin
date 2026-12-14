@@ -66,6 +66,14 @@ class GarminWorkoutSummary {
   final bool usedDefaultCalorieAnchors;
   final Metric<HrvTime>? chestStrapHrv;
 
+  /// Garmin activity extras carried through from [GarminWorkoutInput].
+  final String? activityName;
+  final double? elevationGainM;
+  final double? averageSpeedMps;
+  final double? aerobicTrainingEffect;
+  final double? anaerobicTrainingEffect;
+  final double? vo2MaxValue;
+
   const GarminWorkoutSummary({
     this.id,
     required this.sport,
@@ -80,6 +88,12 @@ class GarminWorkoutSummary {
     this.estimatedKcal,
     this.usedDefaultCalorieAnchors = false,
     this.chestStrapHrv,
+    this.activityName,
+    this.elevationGainM,
+    this.averageSpeedMps,
+    this.aerobicTrainingEffect,
+    this.anaerobicTrainingEffect,
+    this.vo2MaxValue,
   });
 
   Map<String, dynamic> toJson() => {
@@ -98,6 +112,15 @@ class GarminWorkoutSummary {
           'used_default_calorie_anchors': usedDefaultCalorieAnchors,
         if (chestStrapHrv != null)
           'chest_strap_hrv': chestStrapHrv!.toJson((v) => v.toJson()),
+        if (activityName != null) 'activity_name': activityName,
+        if (elevationGainM != null) 'elevation_gain_m': round6(elevationGainM!),
+        if (averageSpeedMps != null)
+          'average_speed_mps': round6(averageSpeedMps!),
+        if (aerobicTrainingEffect != null)
+          'aerobic_training_effect': round6(aerobicTrainingEffect!),
+        if (anaerobicTrainingEffect != null)
+          'anaerobic_training_effect': round6(anaerobicTrainingEffect!),
+        if (vo2MaxValue != null) 'vo2max_value': round6(vo2MaxValue!),
       };
 }
 
@@ -455,6 +478,12 @@ GarminWorkoutSummary evaluateGarminWorkout(
     estimatedKcal: estKcal,
     usedDefaultCalorieAnchors: usedDefaults,
     chestStrapHrv: strapHrv,
+    activityName: workout.activityName,
+    elevationGainM: workout.elevationGainM,
+    averageSpeedMps: workout.averageSpeedMps,
+    aerobicTrainingEffect: workout.aerobicTrainingEffect,
+    anaerobicTrainingEffect: workout.anaerobicTrainingEffect,
+    vo2MaxValue: workout.vo2MaxValue,
   );
 }
 
