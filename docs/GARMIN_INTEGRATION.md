@@ -130,3 +130,14 @@ remaining contribution from a prior load is negligible, so the gap expansion
 is bounded. A partial day's energy depends on the caller's elapsed minutes.
 Garmin Sleep Score is a vendor score on a 0–100 scale. Sleep efficiency is
 a ratio, stored in the application's metric series as a percentage.
+
+## Local Körper-Check feedback
+
+The optional `falseAlarms` argument of `koerperCheckSeries` and
+`koerperCheckHistory` maps civil date labels to sets of KoerperSignal.
+A marked night widens the ordinary range for those signals from the next
+observation by 0.1 standardised units, up to 0.3 in total. This engineering
+heuristic has no clinical validation. It leaves the severe single-signal
+thresholds and CUSUM settings unchanged. Sick nights are excluded from the
+baseline and cannot widen the range. Clients must supply feedback when
+replaying the series. The library stores no feedback itself.
