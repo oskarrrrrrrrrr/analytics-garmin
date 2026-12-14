@@ -952,6 +952,7 @@ List<GarminDayInput> _deduplicateAndSortDays(List<GarminDayInput> rawDays) {
             : prev.skinTempSeriesC,
         spo2Avg: d.spo2Avg ?? prev.spo2Avg,
         garminSleepScore: d.garminSleepScore ?? prev.garminSleepScore,
+        garminSleepNeedMin: d.garminSleepNeedMin ?? prev.garminSleepNeedMin,
         garminTrainingReadiness:
             d.garminTrainingReadiness ?? prev.garminTrainingReadiness,
         stressAvg: d.stressAvg ?? prev.stressAvg,

@@ -220,6 +220,7 @@ GarminCoachExport exportGarminDayForCoach({
   addMetric('atl', snapshot.trainingLoad.value?.atl);
   addMetric('tsb', snapshot.trainingLoad.value?.tsb);
   addMetric('garmin_sleep_score', input.garminSleepScore);
+  addMetric('garmin_sleep_need_min', input.garminSleepNeedMin);
   addMetric('garmin_training_readiness', input.garminTrainingReadiness);
   addMetric('body_battery_max', input.bodyBatteryMax);
   addMetric('body_battery_min', input.bodyBatteryMin);
@@ -433,6 +434,7 @@ GarminCoachExport exportGarminHistoryForCoach({
     addMetric('atl', ev.trainingLoad.value?.atl);
     addMetric('tsb', ev.trainingLoad.value?.tsb);
     addMetric('garmin_sleep_score', inp?.garminSleepScore);
+    addMetric('garmin_sleep_need_min', inp?.garminSleepNeedMin);
     addMetric('garmin_training_readiness', inp?.garminTrainingReadiness);
     addMetric('body_battery_max', inp?.bodyBatteryMax);
     addMetric('body_battery_min', inp?.bodyBatteryMin);

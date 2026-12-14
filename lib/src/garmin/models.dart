@@ -332,6 +332,12 @@ class GarminDayInput {
   /// preserved transparently alongside OpenStrap's published hypnogram metrics.
   final double? garminSleepScore;
 
+  /// Garmin's own sleep need for the night ending on this day, in minutes
+  /// (`dailySleepDTO.sleepNeed.actual`, baseline adjusted for training, HRV
+  /// and sleep history). Informational: OpenStrap's sleep coach computes its
+  /// own need; the app shows this one when Garmin is the source.
+  final double? garminSleepNeedMin;
+
   /// Garmin native Morning Training Readiness score (0..100, from
   /// `/metrics-service/metrics/trainingreadiness/...`), preserved alongside
   /// OpenStrap's transparent autonomic `readinessComposite`.
@@ -383,6 +389,7 @@ class GarminDayInput {
     this.skinTempSeriesC = const [],
     this.spo2Avg,
     this.garminSleepScore,
+    this.garminSleepNeedMin,
     this.garminTrainingReadiness,
     this.stressAvg,
     this.bodyBatteryMin,
@@ -541,6 +548,12 @@ class GarminDayInput {
         : null;
     final garminSleepScore =
         _inRange(_asDouble(overallSleepMap?['value']), 0.0, 100.0);
+    final sleepNeedMap = sleepDto?['sleepNeed'] is Map
+        ? sleepDto!['sleepNeed'] as Map
+        : null;
+    // 4 h…14 h: anything outside is a placeholder, not a recommendation.
+    final garminSleepNeed =
+        _inRange(_asDouble(sleepNeedMap?['actual']), 240.0, 840.0);
     final garminTr = _inRange(_asDouble(trainingReadiness?['score']), 0.0, 100.0);
     final stress = _inRange(_asDouble(summary?['averageStressLevel']), 0.0, 100.0);
     final bbMin =
@@ -561,6 +574,7 @@ class GarminDayInput {
       skinTempDeltaC: skinTempDeltaC,
       spo2Avg: spo2,
       garminSleepScore: garminSleepScore,
+      garminSleepNeedMin: garminSleepNeed,
       garminTrainingReadiness: garminTr,
       stressAvg: stress,
       bodyBatteryMin: bbMin,
