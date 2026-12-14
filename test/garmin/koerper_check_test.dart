@@ -351,11 +351,32 @@ void main() {
           reason: 'skin temp is centred on 0; only absolute delta');
     });
 
-    test('resting HR alone, even far outside, stays green', () {
+    test('resting HR alone below red z stays green', () {
       final day = _last(_with([
-        {KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, 5)},
+        {KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, 3.3)},
       ]));
       expect(day.light, KoerperLight.green);
+    });
+
+    test('a strong signal alone at or above red z is yellow, never green', () {
+      for (final s in [
+        KoerperSignal.restingHr,
+        KoerperSignal.respRate,
+        KoerperSignal.skinTemp,
+      ]) {
+        for (final z in [3.51, 5.0, 12.0]) {
+          final day = _last(_with([
+            {s: _atZ(s, z)},
+          ]));
+          expect(day.light, KoerperLight.yellow, reason: '${s.name} z=$z');
+          expect(day.reasons.first.kind, KoerperReasonKind.strongSingle);
+        }
+      }
+      // RHR +17 bpm, the reviewer's example.
+      final rhr17 = _last(_with([
+        {KoerperSignal.restingHr: 55 + 17},
+      ]));
+      expect(rhr17.light, KoerperLight.yellow);
     });
 
     test('respiratory rate alone between 2.5 and 3.0 stays green', () {
@@ -578,7 +599,12 @@ void main() {
       // One night adds at most cusumZCap − k to the accumulator.
       expect(series[40].reading(KoerperSignal.restingHr).cusum,
           closeTo(3.0 - 0.25, 1e-9));
-      for (final d in series.skip(40)) {
+      // The spike night itself is yellow (RHR alone above red z) ...
+      expect(series[40].light, KoerperLight.yellow);
+      expect(series[40].reasons.map((r) => r.kind),
+          isNot(contains(KoerperReasonKind.slowRise)));
+      // ... but it does not turn into a slow rise afterwards.
+      for (final d in series.skip(41)) {
         expect(d.light, KoerperLight.green);
       }
     });
@@ -763,6 +789,264 @@ void main() {
       }
       final perPersonMonth = yellow / 60 / 2;
       expect(perPersonMonth, lessThan(1.5));
+    });
+  });
+
+  group('degenerate and quantized baselines', () {
+    // Per signal: a constant baseline value and a grid step for a quantized
+    // one (mostly v, a few v + step: SD below one step).
+    const constant = {
+      KoerperSignal.respRate: 14.0,
+      KoerperSignal.restingHr: 58.0,
+      KoerperSignal.skinTemp: 0.0,
+      KoerperSignal.hrv: 50.0,
+      KoerperSignal.spo2: 96.0,
+      KoerperSignal.bodyBatteryCharge: 60.0,
+      KoerperSignal.sleepStress: 20.0,
+    };
+    const step = {
+      KoerperSignal.respRate: 1.0,
+      KoerperSignal.restingHr: 1.0,
+      KoerperSignal.skinTemp: 0.1,
+      KoerperSignal.hrv: 1.0,
+      KoerperSignal.spo2: 1.0,
+      KoerperSignal.bodyBatteryCharge: 1.0,
+      KoerperSignal.sleepStress: 1.0,
+    };
+
+    List<KoerperNight> historyWith(
+        KoerperSignal s, double Function(int i) value) {
+      return [
+        for (var i = 0; i < 40; i++) _night(i, override: {s: value(i)}),
+      ];
+    }
+
+    for (final s in KoerperSignal.values) {
+      test('${s.name}: constant baseline abstains, never outside', () {
+        final nights = historyWith(s, (_) => constant[s]!)
+          ..add(_night(40, override: {
+            s: constant[s]! + koerperDirection(s) * 10 * step[s]!,
+          }));
+        final day = _last(nights);
+        final r = day.reading(s);
+        expect(r.state, KoerperSignalState.abstained);
+        expect(r.note, koerperDegenerateBaselineNote);
+        expect(r.z, isNull);
+        expect(r.outside, isFalse);
+        expect(r.cusum, isNull);
+        expect(day.reasons.where((x) => x.signal == s), isEmpty);
+        expect(r.toJson()['note'], koerperDegenerateBaselineNote);
+      });
+
+      test('${s.name}: quantized baseline below one step abstains', () {
+        // 4 of every 7 nights at v, 3 at v + step (MAD 0, SD ≈ 0.5 step).
+        final nights =
+            historyWith(s, (i) => constant[s]! + (i % 7 < 3 ? step[s]! : 0.0))
+              ..add(_night(40, override: {
+                s: constant[s]! + koerperDirection(s) * 3 * step[s]!,
+              }));
+        final r = _last(nights).reading(s);
+        expect(r.state, KoerperSignalState.abstained);
+        expect(r.note, koerperBelowQuantumNote);
+        expect(r.outside, isFalse);
+      });
+    }
+
+    test('constant RHR 58 and resp 14, then RHR 62 + resp 16: not red', () {
+      final nights = [
+        for (var i = 0; i < 40; i++)
+          _night(i, override: {
+            KoerperSignal.restingHr: 58,
+            KoerperSignal.respRate: 14,
+          }),
+        _night(40, override: {
+          KoerperSignal.restingHr: 62,
+          KoerperSignal.respRate: 16,
+        }),
+      ];
+      final day = _last(nights);
+      expect(day.rawLight, isNot(KoerperLight.red));
+      expect(day.rawLight, isNot(KoerperLight.yellow));
+      expect(day.reading(KoerperSignal.restingHr).state,
+          KoerperSignalState.abstained);
+      expect(day.reading(KoerperSignal.respRate).state,
+          KoerperSignalState.abstained);
+    });
+
+    test('resp 14 → 15 alone on a constant baseline is not yellow', () {
+      final nights = [
+        for (var i = 0; i < 40; i++)
+          _night(i, override: {KoerperSignal.respRate: 14}),
+        _night(40, override: {KoerperSignal.respRate: 15}),
+      ];
+      expect(_last(nights).light, KoerperLight.green);
+    });
+
+    test('quantized 58/59 RHR never feeds the CUSUM', () {
+      final nights = [
+        for (var i = 0; i < 60; i++)
+          _night(i, override: {
+            KoerperSignal.restingHr: i % 7 < 2 ? 59.0 : 58.0,
+          }),
+      ];
+      for (final d in koerperCheckSeries(nights)) {
+        final r = d.reading(KoerperSignal.restingHr);
+        expect(r.cusum, isNull, reason: d.date);
+        expect(r.outside, isFalse, reason: d.date);
+        expect(d.reasons.where((x) => x.kind == KoerperReasonKind.slowRise),
+            isEmpty);
+      }
+    });
+
+    test('continuous data with integers mixed in is not mistaken for quantized',
+        () {
+      final day = _last(_history(41));
+      for (final r in day.signals) {
+        expect(r.state, KoerperSignalState.evaluated, reason: r.signal.name);
+      }
+    });
+  });
+
+  group('no strong signal tonight', () {
+    test('only HRV and SpO₂ measured → noData, never green', () {
+      final nights = _history(40)
+        ..add(_night(40, only: {KoerperSignal.hrv, KoerperSignal.spo2}));
+      final day = _last(nights);
+      expect(day.light, KoerperLight.noData);
+      expect(day.signalsAvailable, 2);
+    });
+
+    test('only SpO₂ measured → noData', () {
+      final nights = _history(40)..add(_night(40, only: {KoerperSignal.spo2}));
+      expect(_last(nights).light, KoerperLight.noData);
+    });
+
+    test('strong signals abstaining count as not measured', () {
+      final nights = [
+        for (var i = 0; i < 40; i++)
+          _night(i, override: {
+            KoerperSignal.restingHr: 58,
+            KoerperSignal.respRate: 14,
+            KoerperSignal.skinTemp: 0,
+          }),
+      ];
+      expect(koerperCheckSeries(nights).last.light, KoerperLight.noData);
+    });
+
+    test('HRV + SpO₂ both outside still warns yellow', () {
+      final nights = _history(40)
+        ..add(_night(40, only: {
+          KoerperSignal.hrv,
+          KoerperSignal.spo2,
+        }, override: {
+          KoerperSignal.hrv: _atZ(KoerperSignal.hrv, 3),
+          KoerperSignal.spo2: _atZ(KoerperSignal.spo2, 3),
+        }));
+      expect(_last(nights).light, KoerperLight.yellow);
+    });
+  });
+
+  group('confounded nights and streaks', () {
+    final twoStrong = {
+      KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, 2.7),
+      KoerperSignal.skinTemp: _atZ(KoerperSignal.skinTemp, 2.7),
+    };
+
+    test('alcohol night damped, next night unchanged → not red', () {
+      final series = koerperCheckSeries(_with([
+        twoStrong,
+        twoStrong
+      ], custom: [
+        (i, o) => _night(i, override: o, alcohol: true),
+      ]));
+      expect(series[40].rawLight, KoerperLight.yellow);
+      expect(series[40].light, KoerperLight.green);
+      expect(series[40].damped, isTrue);
+      expect(series[41].confounders, isEmpty);
+      expect(series[41].rawLight, KoerperLight.yellow);
+      expect(series[41].light, KoerperLight.yellow);
+    });
+
+    test('without the confounder the same two nights are red', () {
+      final series = koerperCheckSeries(_with([twoStrong, twoStrong]));
+      expect(series[41].light, KoerperLight.red);
+    });
+
+    test('a confounded night does not feed the CUSUM', () {
+      final zs = [1.5, 1.8, 2.0, 2.0];
+      final plain = koerperCheckSeries(_with([
+        for (final z in zs)
+          {KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, z)},
+      ]));
+      final withAlcohol = koerperCheckSeries(_with([
+        for (final z in zs)
+          {KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, z)},
+      ], custom: [
+        (i, o) => _night(i, override: o),
+        (i, o) => _night(i, override: o, alcohol: true),
+      ]));
+      final c40 = withAlcohol[40].reading(KoerperSignal.restingHr).cusum!;
+      final c41 = withAlcohol[41].reading(KoerperSignal.restingHr).cusum!;
+      expect(c41, c40, reason: 'confounded night carries the accumulator');
+      expect(plain[43].light, KoerperLight.yellow);
+      expect(withAlcohol[43].rawLight, KoerperLight.green);
+    });
+
+    test('damping is explicit in toJson', () {
+      final day = _last(_with([
+        twoStrong
+      ], custom: [
+        (i, o) => _night(i, override: o, vaccination: true),
+      ]));
+      final j = day.toJson();
+      expect(j['light'], 'green');
+      expect(j['raw_light'], 'yellow');
+      expect(j['damped'], isTrue);
+      expect(j['likely_cause'], 'vaccination');
+      final plain = _last(_with([twoStrong])).toJson();
+      expect(plain['damped'], isFalse);
+      expect(plain['light'], plain['raw_light']);
+    });
+  });
+
+  group('duplicate dates', () {
+    test('different values for one date merge independent of order', () {
+      final a = _night(40, override: {
+        KoerperSignal.restingHr: 60,
+        KoerperSignal.respRate: null,
+      });
+      final b = _night(40,
+          override: {
+            KoerperSignal.restingHr: 64,
+            KoerperSignal.respRate: 15,
+          },
+          alcohol: true);
+      final h = _history(40);
+      final ab = koerperCheckSeries([...h, a, b]);
+      final ba = koerperCheckSeries([b, ...h.reversed, a]);
+      expect(ab.length, 41);
+      expect(ab.last.toJson(), ba.last.toJson());
+      final day = ab.last;
+      expect(day.reading(KoerperSignal.restingHr).value, 62);
+      expect(day.reading(KoerperSignal.respRate).value, 15);
+      expect(day.confounders, [KoerperCause.alcohol]);
+    });
+
+    test('three copies take the median and OR the sick flag', () {
+      final h = _history(40);
+      final copies = [
+        _night(20, override: {KoerperSignal.restingHr: 50}),
+        _night(20, override: {KoerperSignal.restingHr: 90}, markedSick: true),
+        _night(20, override: {KoerperSignal.restingHr: 56}),
+      ];
+      final s1 = koerperCheckSeries([...h, ...copies]);
+      final s2 = koerperCheckSeries([...copies.reversed, ...h]);
+      // With the history's own night 20 (54.5) that is four copies:
+      // median of 50, 54.5, 56, 90.
+      expect(s1[20].reading(KoerperSignal.restingHr).value, 55.25);
+      expect(s1.last.toJson(), s2.last.toJson());
+      // The merged night is sick, so it leaves the baseline of night 39.
+      expect(s1.last.reading(KoerperSignal.restingHr).baselineNights, 27);
     });
   });
 

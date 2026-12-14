@@ -38,7 +38,8 @@
 
 import 'dart:math' as math;
 
-import '../onehz/util.dart' show median, round6;
+import '../onehz/foundations/baseline.dart' show dispersionBelowQuantum;
+import '../onehz/util.dart' show median, round6, stddev;
 import 'models.dart' show GarminDayInput;
 
 /// The signals the Körper-Check reads, in display order.
@@ -76,8 +77,11 @@ enum KoerperLight {
   /// [KoerperCheckConfig.minReadySignals] signals have a baseline).
   learning,
 
-  /// Baselines exist but no counting signal was measured tonight. Never
-  /// shown as green: absence of data is not "all good".
+  /// Baselines exist, but tonight no strong signal (respiratory rate,
+  /// resting HR, skin temp) could be evaluated — missing or abstained — and
+  /// nothing else was alarming. Never shown as green: HRV or SpO₂ alone, or
+  /// no data at all, is not "all good". (HRV + SpO₂ outside can still give
+  /// yellow; red always needs two strong signals.)
   noData,
   green,
   yellow,
@@ -98,7 +102,19 @@ enum KoerperSignalState {
 
   /// Value present and evaluated against a ready baseline.
   evaluated,
+
+  /// Value and enough baseline nights, but the baseline has no usable
+  /// dispersion (constant, or quantized below the instrument's resolution).
+  /// z is undefined, so the signal abstains: not evaluable, never outside.
+  /// [KoerperSignalReading.note] says why.
+  abstained,
 }
+
+/// Note on an abstained signal whose baseline has zero spread (MAD and SD 0).
+const String koerperDegenerateBaselineNote = 'degenerate_baseline:scale=0';
+
+/// Note on an abstained signal whose baseline spread sits below its quantum.
+const String koerperBelowQuantumNote = 'baseline_dispersion_below_quantum';
 
 /// A cause other than illness that can explain the same signature.
 enum KoerperCause {
@@ -264,7 +280,16 @@ class KoerperCheckConfig {
   final Map<KoerperSignal, double> minScale;
 
   /// Smallest scale for HRV as a fraction of its baseline median.
+  ///
+  /// [minScale] and this fraction only ever RAISE a real, measured spread.
+  /// They never stand in for a missing one: a zero-spread baseline falls back
+  /// to the SD, and abstains when that is 0 too or below [quantum].
   final double hrvMinScaleFraction;
+
+  /// Reporting resolution per signal. A baseline mostly on this grid whose SD
+  /// is below one step has no dispersion the instrument can resolve, and the
+  /// signal abstains (same guard as `illnessCusum`).
+  final Map<KoerperSignal, double> quantum;
 
   /// z (illness direction) at which a signal counts as outside its range.
   final double outsideZ;
@@ -351,6 +376,15 @@ class KoerperCheckConfig {
       KoerperSignal.sleepStress: 2.0,
     },
     this.hrvMinScaleFraction = 0.05,
+    this.quantum = const {
+      KoerperSignal.respRate: 1.0,
+      KoerperSignal.restingHr: 1.0,
+      KoerperSignal.skinTemp: 0.1,
+      KoerperSignal.hrv: 1.0,
+      KoerperSignal.spo2: 1.0,
+      KoerperSignal.bodyBatteryCharge: 1.0,
+      KoerperSignal.sleepStress: 1.0,
+    },
     this.outsideZ = 2.5,
     this.strongSingleZ = 3.0,
     this.singleSignalYellow = const {
@@ -459,6 +493,9 @@ class KoerperSignalReading {
   /// One-sided CUSUM accumulator after tonight (CUSUM signals only).
   final double? cusum;
 
+  /// Machine-readable reason for an abstained signal.
+  final String? note;
+
   const KoerperSignalReading({
     required this.signal,
     required this.state,
@@ -471,6 +508,7 @@ class KoerperSignalReading {
     this.outside = false,
     this.baselineNights = 0,
     this.cusum,
+    this.note,
   });
 
   KoerperRole get role => koerperRole(signal);
@@ -497,6 +535,7 @@ class KoerperSignalReading {
         'outside': outside,
         'baseline_nights': baselineNights,
         if (cusum != null) 'cusum': round6(cusum!),
+        if (note != null) 'note': note,
       };
 }
 
@@ -541,10 +580,15 @@ class KoerperReason {
 class KoerperCheckDay {
   final String date;
 
-  /// Final light after confounder damping.
+  /// Final light after confounder damping. Equal to [rawLight] unless
+  /// [damped] is true, in which case it is exactly one level lower
+  /// (red → yellow, yellow → green). The UI should render a damped light
+  /// differently (e.g. "gelb, vermutlich Alkohol") and may show [rawLight].
+  /// Push notifications key off [light] being red.
   final KoerperLight light;
 
-  /// Light from the signals alone, before damping.
+  /// Light from the signals alone, before damping. Always in `toJson` as
+  /// `raw_light`, next to `light` and `damped`.
   final KoerperLight rawLight;
 
   /// One entry per [KoerperSignal], in enum order.
@@ -560,7 +604,10 @@ class KoerperCheckDay {
   /// and the raw light is yellow or red.
   final KoerperCause? likelyCause;
 
-  /// True when [light] is one level below [rawLight] because of a confounder.
+  /// True when [light] is one level below [rawLight] because of a confounder
+  /// ([likelyCause]). A red that lasted 2 raw-red nights is never damped.
+  /// Damped or not, a confounded night never feeds the CUSUM and never
+  /// completes a two-night red streak.
   final bool damped;
 
   /// Counting signals that were evaluated tonight / that exist.
@@ -696,16 +743,53 @@ class KoerperCheckHistory {
 int _dayNumber(DateTime d) =>
     DateTime.utc(d.year, d.month, d.day).millisecondsSinceEpoch ~/ 86400000;
 
-/// Sort by date, drop unparsable dates, last entry wins on duplicates.
+/// Sort by date and drop unparsable dates. Several entries for the same
+/// calendar day are MERGED, independent of input order: each measurement is
+/// the median of its non-null values (mean of two), every flag is OR-ed, the
+/// training load is the maximum, and the label is the smallest date string.
 List<(int, KoerperNight)> _normalize(List<KoerperNight> nights) {
-  final byDay = <int, KoerperNight>{};
+  final byDay = <int, List<KoerperNight>>{};
   for (final n in nights) {
     final d = DateTime.tryParse(n.date);
     if (d == null) continue;
-    byDay[_dayNumber(d)] = n;
+    (byDay[_dayNumber(d)] ??= []).add(n);
   }
   final keys = byDay.keys.toList()..sort();
-  return [for (final k in keys) (k, byDay[k]!)];
+  return [for (final k in keys) (k, _merge(byDay[k]!))];
+}
+
+KoerperNight _merge(List<KoerperNight> group) {
+  if (group.length == 1) return group.single;
+  double? med(double? Function(KoerperNight) f) {
+    final xs = [
+      for (final n in group)
+        if (f(n) case final v? when v.isFinite) v,
+    ];
+    return xs.isEmpty ? null : median(xs);
+  }
+
+  bool any(bool Function(KoerperNight) f) => group.any(f);
+  final loads = [
+    for (final n in group)
+      if (n.priorDayTrainingLoad case final v? when v.isFinite) v,
+  ];
+  final labels = [for (final n in group) n.date]..sort();
+  return KoerperNight(
+    date: labels.first,
+    respRate: med((n) => n.respRate),
+    restingHr: med((n) => n.restingHr),
+    skinTempDev: med((n) => n.skinTempDev),
+    hrvMs: med((n) => n.hrvMs),
+    spo2: med((n) => n.spo2),
+    bodyBatteryCharge: med((n) => n.bodyBatteryCharge),
+    sleepStress: med((n) => n.sleepStress),
+    markedSick: any((n) => n.markedSick),
+    priorDayTrainingLoad: loads.isEmpty ? null : loads.reduce(math.max),
+    alcohol: any((n) => n.alcohol),
+    vaccination: any((n) => n.vaccination),
+    timeZoneChange: any((n) => n.timeZoneChange),
+    lateBedtime: any((n) => n.lateBedtime),
+  );
 }
 
 /// Per-signal state carried from night to night.
@@ -738,6 +822,10 @@ List<KoerperCheckDay> koerperCheckSeries(
 
   for (var i = 0; i < rows.length; i++) {
     final (day, night) = rows[i];
+    // Confounders first: a confounded night neither feeds the CUSUM nor
+    // completes a red streak.
+    final confounders = _confounders(rows, i, cfg);
+    final confounded = confounders.isNotEmpty;
     final windowStart = day - cfg.skipRecentNights - cfg.baselineNights;
     final windowEnd = day - cfg.skipRecentNights - 1; // inclusive
 
@@ -772,13 +860,33 @@ List<KoerperCheckDay> koerperCheckSeries(
         continue;
       }
       final med = median(hist)!;
-      final mad = median([for (final v in hist) (v - med).abs()])!;
+      var spread =
+          median([for (final v in hist) (v - med).abs()])! * cfg.madToSigma;
+      // Quantized data can collapse the MAD to 0: fall back to the SD.
+      if (spread <= 0) spread = stddev(hist) ?? 0;
+      String? abstain;
+      if (spread <= 0 || !spread.isFinite) {
+        abstain = koerperDegenerateBaselineNote;
+      } else if (dispersionBelowQuantum(hist, cfg.quantum[s] ?? 0)) {
+        abstain = koerperBelowQuantumNote;
+      }
+      if (abstain != null) {
+        readings.add(KoerperSignalReading(
+          signal: s,
+          state: KoerperSignalState.abstained,
+          value: value,
+          baselineMedian: med,
+          baselineNights: hist.length,
+          note: abstain,
+        ));
+        continue;
+      }
       var floor = cfg.minScale[s] ?? 0;
       if (s == KoerperSignal.hrv) {
         floor = math.max(floor, cfg.hrvMinScaleFraction * med.abs());
       }
-      final scale = math.max(mad * cfg.madToSigma, floor);
-      final z = scale > 0 ? koerperDirection(s) * (value - med) / scale : 0.0;
+      final scale = math.max(spread, floor);
+      final z = koerperDirection(s) * (value - med) / scale;
       final outside = z >= cfg.outsideZ;
 
       // Gap handling: a long unscored stretch resets runs and the CUSUM.
@@ -798,9 +906,13 @@ List<KoerperCheckDay> koerperCheckSeries(
       }
       double? cusum;
       if (cfg.cusumSignals.contains(s)) {
-        track.cusum =
-            math.max(0, track.cusum + math.min(z, cfg.cusumZCap) - cfg.cusumK);
-        track.risingRun = z > cfg.cusumK ? track.risingRun + 1 : 0;
+        // A confounded night adds nothing: the accumulator and the rising
+        // run carry over unchanged.
+        if (!confounded) {
+          track.cusum = math.max(
+              0, track.cusum + math.min(z, cfg.cusumZCap) - cfg.cusumK);
+          track.risingRun = z > cfg.cusumK ? track.risingRun + 1 : 0;
+        }
         cusum = track.cusum;
       }
       track.lastScoredDay = day;
@@ -843,7 +955,8 @@ List<KoerperCheckDay> koerperCheckSeries(
     ];
     final strongOutside =
         countedOutside.where((r) => r.role == KoerperRole.strong).length;
-    strongOutsideByDay[day] = strongOutside;
+    // A confounded night cannot complete tomorrow's two-night red streak.
+    strongOutsideByDay[day] = confounded ? 0 : strongOutside;
 
     final reasons = <KoerperReason>[];
     KoerperReason reasonFor(
@@ -863,6 +976,8 @@ List<KoerperCheckDay> koerperCheckSeries(
     } else if (evaluated.isEmpty) {
       raw = KoerperLight.noData;
     } else {
+      final strongEvaluated =
+          evaluated.any((r) => r.role == KoerperRole.strong);
       // Red gate: at least two independent strong signals outside tonight.
       final redGate = strongOutside >= cfg.redStrongCount;
       var strongStreak = redGate;
@@ -879,10 +994,13 @@ List<KoerperCheckDay> koerperCheckSeries(
               tracks[r.signal]!.risingRun >= cfg.cusumMinNights)
             r,
       ];
+      // Resp/temp alone above strongSingleZ, or ANY strong signal alone at
+      // or above redZ (e.g. RHR +17 bpm): never green, but never red alone.
       final strongSingle = [
         for (final r in evaluated)
-          if (cfg.singleSignalYellow.contains(r.signal) &&
-              r.z! >= cfg.strongSingleZ)
+          if ((cfg.singleSignalYellow.contains(r.signal) &&
+                  r.z! >= cfg.strongSingleZ) ||
+              (r.role == KoerperRole.strong && r.z! >= cfg.redZ))
             r,
       ];
 
@@ -895,8 +1013,11 @@ List<KoerperCheckDay> koerperCheckSeries(
           slowRise.isNotEmpty ||
           strongSingle.isNotEmpty) {
         raw = KoerperLight.yellow;
-      } else {
+      } else if (strongEvaluated) {
         raw = KoerperLight.green;
+      } else {
+        // Only HRV / SpO₂ measured tonight: too little to call it green.
+        raw = KoerperLight.noData;
       }
 
       for (final r in countedOutside) {
@@ -917,7 +1038,7 @@ List<KoerperCheckDay> koerperCheckSeries(
             r, KoerperReasonKind.slowRise, tracks[r.signal]!.risingRun));
       }
       // A single signal slightly outside (green) is still worth explaining.
-      if (raw == KoerperLight.green) {
+      if (raw == KoerperLight.green || raw == KoerperLight.noData) {
         for (final r in evaluated.where((r) => r.outside)) {
           if (!countedOutside.contains(r)) {
             reasons.add(reasonFor(
@@ -941,8 +1062,7 @@ List<KoerperCheckDay> koerperCheckSeries(
     }
     rawByDay[day] = raw;
 
-    // Confounders and damping.
-    final confounders = _confounders(rows, i, cfg);
+    // Damping.
     var light = raw;
     var damped = false;
     KoerperCause? likelyCause;
