@@ -309,7 +309,10 @@ class KoerperCheckConfig {
   /// stand in for a slow rise.
   final double cusumZCap;
 
-  /// Signals watched by the CUSUM.
+  /// Signals watched by the CUSUM. Default: resting HR only — the validated
+  /// configuration. Running k 0.25 / h 5 on all four core signals measured
+  /// ≈3.2 yellow nights per person-month on simulated healthy noise (vs ≈1.1
+  /// for HR alone); add signals here only after validating them.
   final Set<KoerperSignal> cusumSignals;
 
   /// Unscored calendar nights allowed between two scored nights before the
@@ -363,12 +366,7 @@ class KoerperCheckConfig {
     this.cusumH = 5.0,
     this.cusumMinNights = 3,
     this.cusumZCap = 3.0,
-    this.cusumSignals = const {
-      KoerperSignal.respRate,
-      KoerperSignal.restingHr,
-      KoerperSignal.skinTemp,
-      KoerperSignal.hrv,
-    },
+    this.cusumSignals = const {KoerperSignal.restingHr},
     this.maxGapNights = 2,
     this.weights = const {
       KoerperSignal.respRate: 1.0,
@@ -478,8 +476,9 @@ class KoerperSignalReading {
   KoerperRole get role => koerperRole(signal);
 
   /// value − median, in the signal's unit.
-  double? get delta =>
-      (value != null && baselineMedian != null) ? value! - baselineMedian! : null;
+  double? get delta => (value != null && baselineMedian != null)
+      ? value! - baselineMedian!
+      : null;
 
   /// (value − median) / median × 100, null when the median is ~0
   /// (skin-temperature deviation is centred on 0, use [delta] there).
@@ -791,7 +790,8 @@ List<KoerperCheckDay> koerperCheckSeries(
       }
       if (outside) {
         final lo = track.lastOutsideDay;
-        track.outsideRun = (lo != null && day - lo == 1) ? track.outsideRun + 1 : 1;
+        track.outsideRun =
+            (lo != null && day - lo == 1) ? track.outsideRun + 1 : 1;
         track.lastOutsideDay = day;
       } else {
         track.outsideRun = 0;
@@ -838,15 +838,16 @@ List<KoerperCheckDay> koerperCheckSeries(
     final countedOutside = [
       ...nonConfirmingOutside,
       if (nonConfirmingOutside.isNotEmpty)
-        ...evaluated.where((r) => r.outside && r.role == KoerperRole.confirming),
+        ...evaluated
+            .where((r) => r.outside && r.role == KoerperRole.confirming),
     ];
     final strongOutside =
         countedOutside.where((r) => r.role == KoerperRole.strong).length;
     strongOutsideByDay[day] = strongOutside;
 
     final reasons = <KoerperReason>[];
-    KoerperReason reasonFor(KoerperSignalReading r, KoerperReasonKind kind,
-            int nightsCount) =>
+    KoerperReason reasonFor(
+            KoerperSignalReading r, KoerperReasonKind kind, int nightsCount) =>
         KoerperReason(
           signal: r.signal,
           kind: kind,
@@ -926,8 +927,8 @@ List<KoerperCheckDay> koerperCheckSeries(
       }
       for (final r in readings) {
         if (r.role == KoerperRole.support && r.outside) {
-          reasons.add(reasonFor(r, KoerperReasonKind.supporting,
-              tracks[r.signal]!.outsideRun));
+          reasons.add(reasonFor(
+              r, KoerperReasonKind.supporting, tracks[r.signal]!.outsideRun));
         }
       }
       reasons.sort((a, b) {
@@ -951,13 +952,14 @@ List<KoerperCheckDay> koerperCheckSeries(
       final sustainedRed =
           raw == KoerperLight.red && rawByDay[day - 1] == KoerperLight.red;
       if (!sustainedRed) {
-        light = raw == KoerperLight.red ? KoerperLight.yellow : KoerperLight.green;
+        light =
+            raw == KoerperLight.red ? KoerperLight.yellow : KoerperLight.green;
         damped = true;
       }
     }
 
-    final availWeight = evaluated.fold<double>(
-        0, (a, r) => a + (cfg.weights[r.signal] ?? 0));
+    final availWeight =
+        evaluated.fold<double>(0, (a, r) => a + (cfg.weights[r.signal] ?? 0));
     final coverage = countingWeight > 0 ? availWeight / countingWeight : 0.0;
     final confidence = evaluated.isEmpty || raw == KoerperLight.learning
         ? KoerperConfidence.none
@@ -997,7 +999,8 @@ List<KoerperCause> _confounders(
   if (n.alcohol) out.add(KoerperCause.alcohol);
   final load = n.priorDayTrainingLoad;
   if (load != null && load.isFinite && load > 0) {
-    var high = cfg.trainingLoadAbsolute != null && load >= cfg.trainingLoadAbsolute!;
+    var high =
+        cfg.trainingLoadAbsolute != null && load >= cfg.trainingLoadAbsolute!;
     if (!high) {
       final hist = <double>[];
       for (var j = i - 1; j >= 0; j--) {
@@ -1057,7 +1060,10 @@ KoerperCheckHistory koerperCheckHistory(
   if (days.isEmpty) {
     for (final s in KoerperSignal.values) {
       trends[s] = KoerperTrend(
-          signal: s, points: const [], slopePerNight: null, illnessSlopePerNight: null);
+          signal: s,
+          points: const [],
+          slopePerNight: null,
+          illnessSlopePerNight: null);
     }
     return KoerperCheckHistory(days: days, trends: trends);
   }

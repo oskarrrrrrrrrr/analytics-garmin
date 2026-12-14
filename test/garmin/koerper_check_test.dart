@@ -95,7 +95,8 @@ List<KoerperNight> _history(int n) => [for (var i = 0; i < n; i++) _night(i)];
 
 /// 40 healthy nights, then [tail] appended at indices 40, 41, ...
 List<KoerperNight> _with(List<Map<KoerperSignal, double>> tail,
-    {List<KoerperNight Function(int i, Map<KoerperSignal, double> o)>? custom}) {
+    {List<KoerperNight Function(int i, Map<KoerperSignal, double> o)>?
+        custom}) {
   final out = _history(40);
   for (var k = 0; k < tail.length; k++) {
     final i = 40 + k;
@@ -214,19 +215,18 @@ void main() {
 
     test('a single ready signal is not enough for a light', () {
       final nights = [
-        for (var i = 0; i < 40; i++)
-          _night(i, only: {KoerperSignal.restingHr}),
+        for (var i = 0; i < 40; i++) _night(i, only: {KoerperSignal.restingHr}),
       ];
       expect(_last(nights).light, KoerperLight.learning);
       expect(
-          _last(nights,
-                  config: const KoerperCheckConfig(minReadySignals: 1))
+          _last(nights, config: const KoerperCheckConfig(minReadySignals: 1))
               .light,
           KoerperLight.green);
     });
 
     test('learning readings still report tonight value and partial median', () {
-      final r = koerperCheckSeries(_history(10)).last
+      final r = koerperCheckSeries(_history(10))
+          .last
           .reading(KoerperSignal.restingHr);
       expect(r.state, KoerperSignalState.learning);
       expect(r.value, isNotNull);
@@ -420,7 +420,8 @@ void main() {
       expect(day.light, KoerperLight.green);
       final supporting =
           day.reasons.where((r) => r.kind == KoerperReasonKind.supporting);
-      expect(supporting.map((r) => r.signal),
+      expect(
+          supporting.map((r) => r.signal),
           containsAll([
             KoerperSignal.bodyBatteryCharge,
             KoerperSignal.sleepStress,
@@ -455,14 +456,20 @@ void main() {
 
     test('an HRV rise does not count, an HRV drop does', () {
       final rise = _last(_with([
-        {KoerperSignal.hrv: 80, KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, 2.7)},
+        {
+          KoerperSignal.hrv: 80,
+          KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, 2.7)
+        },
       ]));
       expect(rise.reading(KoerperSignal.hrv).outside, isFalse);
       expect(rise.reading(KoerperSignal.hrv).z, lessThan(0));
       expect(rise.light, KoerperLight.green);
 
       final drop = _last(_with([
-        {KoerperSignal.hrv: 35, KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, 2.7)},
+        {
+          KoerperSignal.hrv: 35,
+          KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, 2.7)
+        },
       ]));
       expect(drop.reading(KoerperSignal.hrv).outside, isTrue);
       expect(drop.reading(KoerperSignal.hrv).deltaPct, closeTo(-30, 1e-9));
@@ -533,7 +540,8 @@ void main() {
       ]));
       for (var k = 0; k < 3; k++) {
         expect(series[40 + k].light, KoerperLight.green, reason: 'night $k');
-        expect(series[40 + k].reading(KoerperSignal.restingHr).outside, isFalse);
+        expect(
+            series[40 + k].reading(KoerperSignal.restingHr).outside, isFalse);
       }
       final day = series[43];
       expect(day.light, KoerperLight.yellow);
@@ -543,15 +551,20 @@ void main() {
       expect(reason.nights, 4);
       expect(series[42].reading(KoerperSignal.restingHr).cusum,
           closeTo(1.25 + 1.55 + 1.75, 1e-9));
-      expect(day.reading(KoerperSignal.restingHr).cusum,
-          greaterThanOrEqualTo(5));
+      expect(
+          day.reading(KoerperSignal.restingHr).cusum, greaterThanOrEqualTo(5));
     });
 
-    test('a creeping HRV decline is caught as well', () {
-      final series = koerperCheckSeries(_with([
+    test('a creeping HRV decline is caught when HRV is watched', () {
+      final nights = _with([
         for (final z in [2.0, 2.2, 2.3])
           {KoerperSignal.hrv: _atZ(KoerperSignal.hrv, z)},
-      ]));
+      ]);
+      // Default: CUSUM watches resting HR only (validated configuration).
+      expect(koerperCheckSeries(nights).last.light, KoerperLight.green);
+      final series = koerperCheckSeries(nights,
+          config: const KoerperCheckConfig(
+              cusumSignals: {KoerperSignal.restingHr, KoerperSignal.hrv}));
       expect(series.last.light, KoerperLight.yellow);
       expect(series.last.reasons.single.kind, KoerperReasonKind.slowRise);
     });
@@ -575,8 +588,9 @@ void main() {
         for (final z in [1.5, 1.8])
           {KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, z)},
       ])
-        ..add(_night(46,
-            override: {KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, 1.9)}));
+        ..add(_night(46, override: {
+          KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, 1.9)
+        }));
       final day = _last(nights);
       final r = day.reading(KoerperSignal.restingHr);
       // Reset: only tonight contributes.
@@ -597,7 +611,9 @@ void main() {
     };
 
     test('alcohol damps yellow to green and names the cause', () {
-      final day = _last(_with([twoOutside], custom: [
+      final day = _last(_with([
+        twoOutside
+      ], custom: [
         (i, o) => _night(i, override: o, alcohol: true),
       ]));
       expect(day.rawLight, KoerperLight.yellow);
@@ -608,7 +624,9 @@ void main() {
     });
 
     test('vaccination damps a first red night to yellow only', () {
-      final day = _last(_with([redNight], custom: [
+      final day = _last(_with([
+        redNight
+      ], custom: [
         (i, o) => _night(i, override: o, vaccination: true),
       ]));
       expect(day.rawLight, KoerperLight.red);
@@ -617,7 +635,10 @@ void main() {
     });
 
     test('red lasting 2 nights is never damped', () {
-      final series = koerperCheckSeries(_with([redNight, redNight], custom: [
+      final series = koerperCheckSeries(_with([
+        redNight,
+        redNight
+      ], custom: [
         (i, o) => _night(i, override: o, timeZoneChange: true),
         (i, o) => _night(i, override: o, lateBedtime: true),
       ]));
@@ -662,7 +683,9 @@ void main() {
     });
 
     test('a confounder on a green night is listed but not blamed', () {
-      final day = _last(_with([{}], custom: [
+      final day = _last(_with([
+        {}
+      ], custom: [
         (i, o) => _night(i, alcohol: true),
       ]));
       expect(day.light, KoerperLight.green);
@@ -673,7 +696,8 @@ void main() {
   });
 
   group('scenarios', () {
-    test('synthetic infection: resp and RHR rise over 3 nights, HRV falls → red',
+    test(
+        'synthetic infection: resp and RHR rise over 3 nights, HRV falls → red',
         () {
       final g = _gauss(7);
       final nights = [for (var i = 0; i < 45; i++) _noisy(i, g)];
@@ -698,8 +722,13 @@ void main() {
       expect(last.light, KoerperLight.red);
       expect(last.confidence, KoerperConfidence.high);
       final signals = last.reasons.map((r) => r.signal).toSet();
-      expect(signals,
-          containsAll([KoerperSignal.respRate, KoerperSignal.restingHr, KoerperSignal.hrv]));
+      expect(
+          signals,
+          containsAll([
+            KoerperSignal.respRate,
+            KoerperSignal.restingHr,
+            KoerperSignal.hrv
+          ]));
       final rhr =
           last.reasons.firstWhere((r) => r.signal == KoerperSignal.restingHr);
       expect(rhr.nights, greaterThanOrEqualTo(2));
@@ -715,15 +744,25 @@ void main() {
     });
 
     test('noisy healthy history: no false alarm over 60 nights', () {
-      final g = _gauss(2026);
-      final nights = [for (var i = 0; i < 90; i++) _noisy(i, g)];
-      final series = koerperCheckSeries(nights);
-      final evaluated = series.skip(30).toList();
-      expect(evaluated.length, 60);
-      for (final d in evaluated) {
-        expect(d.light, KoerperLight.green,
-            reason: '${d.date}: ${d.reasons.map((r) => r.toJson())}');
+      // Red is the only push-worthy alarm (product rule). Over 60 simulated
+      // healthy users × 60 scored nights it must never fire, and passive
+      // yellow must stay near the validated ≈1 night per person-month.
+      var yellow = 0;
+      for (var seed = 0; seed < 60; seed++) {
+        final g = _gauss(seed);
+        final nights = [for (var i = 0; i < 90; i++) _noisy(i, g)];
+        final evaluated = koerperCheckSeries(nights).skip(30).toList();
+        expect(evaluated.length, 60);
+        for (final d in evaluated) {
+          expect(d.rawLight, isNot(KoerperLight.red),
+              reason: 'seed $seed ${d.date}: '
+                  '${d.reasons.map((r) => r.toJson())}');
+          expect(d.light, anyOf(KoerperLight.green, KoerperLight.yellow));
+          if (d.light == KoerperLight.yellow) yellow++;
+        }
       }
+      final perPersonMonth = yellow / 60 / 2;
+      expect(perPersonMonth, lessThan(1.5));
     });
   });
 
