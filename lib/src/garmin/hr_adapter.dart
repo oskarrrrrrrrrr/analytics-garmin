@@ -67,6 +67,8 @@ class GarminWorkoutSummary {
   final Metric<HrvTime>? chestStrapHrv;
 
   /// Garmin activity extras carried through from [GarminWorkoutInput].
+  /// [activityName] is not written by [toJson]: Garmin's auto names
+  /// ("<City> <Sport>") reveal the home city, so it stays Dart-only.
   final String? activityName;
   final double? elevationGainM;
   final double? averageSpeedMps;
@@ -112,7 +114,6 @@ class GarminWorkoutSummary {
           'used_default_calorie_anchors': usedDefaultCalorieAnchors,
         if (chestStrapHrv != null)
           'chest_strap_hrv': chestStrapHrv!.toJson((v) => v.toJson()),
-        if (activityName != null) 'activity_name': activityName,
         if (elevationGainM != null) 'elevation_gain_m': round6(elevationGainM!),
         if (averageSpeedMps != null)
           'average_speed_mps': round6(averageSpeedMps!),

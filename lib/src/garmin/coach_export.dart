@@ -100,8 +100,9 @@ class CoachSessionRow {
   final String? zoneMinJson;
 
   /// Garmin activity extras; emitted in [toMap] only when present so the
-  /// base `v_sessions` columns stay unchanged for older data.
-  final String? activityName;
+  /// base `v_sessions` columns stay unchanged for older data. The activity
+  /// name is deliberately absent: Garmin auto-names activities
+  /// "<City> <Sport>", which would leak the home city to the coach model.
   final double? elevationGainM;
   final double? averageSpeedMps;
   final double? aerobicTrainingEffect;
@@ -121,7 +122,6 @@ class CoachSessionRow {
     this.hrrBpm,
     this.source = kGarminDeviceFamily,
     this.zoneMinJson,
-    this.activityName,
     this.elevationGainM,
     this.averageSpeedMps,
     this.aerobicTrainingEffect,
@@ -142,7 +142,6 @@ class CoachSessionRow {
         'hrr_bpm': hrrBpm == null ? null : round6(hrrBpm!),
         'source': source,
         'zone_min_json': zoneMinJson,
-        if (activityName != null) 'activity_name': activityName,
         if (elevationGainM != null) 'elevation_gain_m': round6(elevationGainM!),
         if (averageSpeedMps != null)
           'average_speed_mps': round6(averageSpeedMps!),
@@ -384,7 +383,6 @@ GarminCoachExport exportGarminDayForCoach({
       zoneMinJson: zones != null
           ? jsonEncode([for (final s in zones.seconds) round6(s / 60.0)])
           : null,
-      activityName: w.activityName,
       elevationGainM: w.elevationGainM,
       averageSpeedMps: w.averageSpeedMps,
       aerobicTrainingEffect: w.aerobicTrainingEffect,
@@ -558,8 +556,7 @@ GarminCoachExport exportGarminHistoryForCoach({
         zoneMinJson: zones != null
             ? jsonEncode([for (final s in zones.seconds) round6(s / 60.0)])
             : null,
-        activityName: w.activityName,
-        elevationGainM: w.elevationGainM,
+          elevationGainM: w.elevationGainM,
         averageSpeedMps: w.averageSpeedMps,
         aerobicTrainingEffect: w.aerobicTrainingEffect,
         anaerobicTrainingEffect: w.anaerobicTrainingEffect,

@@ -3,6 +3,8 @@
 // and reach evaluateGarminHistory and the coach export. Old payloads without
 // these fields must keep every new field null.
 
+import 'dart:convert' show jsonEncode;
+
 import 'package:openstrap_analytics/garmin.dart';
 import 'package:openstrap_analytics/onehz.dart' show Sex;
 import 'package:test/test.dart';
@@ -77,7 +79,7 @@ Map<String, dynamic> _connectSummary() => {
 
 Map<String, dynamic> _connectActivity() => {
       'activityId': 17000000001,
-      'activityName': 'Hamburg Running',
+      'activityName': 'Morning Run',
       'startTimeGMT': '2026-12-10 07:00:00',
       'startTimeLocal': '2026-12-10 08:00:00',
       'activityType': {'typeId': 1, 'typeKey': 'running'},
@@ -197,7 +199,7 @@ Map<String, dynamic> _gdprHrv() => {
 
 Map<String, dynamic> _gdprActivity() => {
       'activityId': 17000000001,
-      'name': 'Hamburg Running',
+      'name': 'Morning Run',
       'activityType': 'running',
       'startTimeGmt': 1796886000000.0,
       'startTimeLocal': 1796889600000.0,
@@ -230,7 +232,10 @@ List<GarminDayInput> _gdprDays({bool old = false}) => parseGarminGdprExport(
       hrvRecords: [
         old
             ? {
-                'hrvSummary': {'calendarDate': '2026-12-10', 'lastNightAvg': 48},
+                'hrvSummary': {
+                  'calendarDate': '2026-12-10',
+                  'lastNightAvg': 48
+                },
               }
             : _gdprHrv(),
       ],
@@ -263,12 +268,9 @@ void _expectHrv(GarminHrvDetails? h) {
 
 void _expectSleepVitals(GarminSleepDetails? s) {
   expect(s, isNotNull);
-  expect(s!.respRateAvg, 14.5);
-  expect(s.respRateLowest, 11.0);
+  expect(s!.respRateLowest, 11.0);
   expect(s.respRateHighest, 19.0);
-  expect(s.spo2Avg, 95.0);
   expect(s.spo2Lowest, 88.0);
-  expect(s.skinTempDeviationC, 0.4);
   expect(s.avgSleepStress, 17.5);
   expect(s.restlessMomentsCount, 37);
 }
@@ -288,7 +290,7 @@ void _expectDaily(GarminDailyDetails? d) {
 }
 
 void _expectActivity(GarminWorkoutInput w) {
-  expect(w.activityName, 'Hamburg Running');
+  expect(w.activityName, 'Morning Run');
   expect(w.elevationGainM, closeTo(85.0, 1e-9));
   expect(w.averageSpeedMps, closeTo(3.337, 1e-9));
   expect(w.aerobicTrainingEffect, 3.4);
@@ -376,7 +378,8 @@ void main() {
 
   group('GDPR export parser delivers the same fields', () {
     test('HRV', () => _expectHrv(_gdprDays().single.hrvDetails));
-    test('sleep vitals', () => _expectSleepVitals(_gdprDays().single.sleepDetails));
+    test('sleep vitals',
+        () => _expectSleepVitals(_gdprDays().single.sleepDetails));
 
     test('numeric sleep sub-scores', () {
       final sub = _gdprDays().single.sleepDetails!.subScores!;
@@ -412,7 +415,7 @@ void main() {
       _expectSleepVitals(ev.sleepDetails);
       _expectDaily(ev.dailyDetails);
       final w = ev.workouts.single;
-      expect(w.activityName, 'Hamburg Running');
+      expect(w.activityName, 'Morning Run');
       expect(w.vo2MaxValue, 54.0);
       expect(w.aerobicTrainingEffect, 3.4);
 
@@ -420,8 +423,8 @@ void main() {
       expect((json['garmin_hrv'] as Map)['status'], 'unbalanced');
       expect((json['garmin_sleep'] as Map)['restless_moments_count'], 37);
       expect((json['garmin_daily'] as Map)['stress_high_sec'], 900);
-      expect((json['workouts'] as List).single['activity_name'],
-          'Hamburg Running');
+      expect((json['workouts'] as List).single.containsKey('activity_name'),
+          isFalse);
     });
 
     test('old data: evaluation carries nulls and adds no JSON keys', () {
@@ -452,8 +455,7 @@ void main() {
         hrvDetails: const GarminHrvDetails(weeklyAvgMs: 50),
         sleepDetails: const GarminSleepDetails(respRateLowest: 12),
       );
-      final ev =
-          evaluateGarminHistory([a, b], profile: _profile).days.single;
+      final ev = evaluateGarminHistory([a, b], profile: _profile).days.single;
       expect(ev.hrvDetails!.status, 'low');
       expect(ev.hrvDetails!.weeklyAvgMs, 50.0);
       expect(ev.sleepDetails!.respRateLowest, 12.0);
@@ -471,7 +473,6 @@ void main() {
       expect(m['sleep_resp_min'], 11.0);
       expect(m['sleep_resp_max'], 19.0);
       expect(m['sleep_spo2_min'], 88.0);
-      expect(m['skin_temp_dev_c'], 0.4);
       expect(m['sleep_stress_avg'], 17.5);
       expect(m['restless_moments'], 37.0);
       expect(m['body_battery_at_wake'], 88.0);
@@ -479,7 +480,7 @@ void main() {
       expect(m['intensity_min_vigorous'], 12.0);
       expect(m['floors_climbed'], closeTo(11.2, 1e-9));
       final s = export.sessions.single.toMap();
-      expect(s['activity_name'], 'Hamburg Running');
+      expect(s.containsKey('activity_name'), isFalse);
       expect(s['elevation_gain_m'], 85.0);
       expect(s['aerobic_te'], 3.4);
       expect(s['anaerobic_te'], 1.2);
@@ -512,7 +513,7 @@ void main() {
           keys,
           containsAll([
             'garmin_hrv_status',
-            'sleep_resp_avg',
+            'sleep_resp_min',
             'body_battery_charged',
             'floors_climbed',
           ]));
@@ -526,7 +527,7 @@ void main() {
       final keys = {for (final r in export.metrics) r.key};
       for (final k in [
         'garmin_hrv_status',
-        'sleep_resp_avg',
+        'sleep_resp_min',
         'restless_moments',
         'body_battery_charged',
         'floors_climbed',
@@ -538,6 +539,22 @@ void main() {
   });
 
   group('persistence round trip', () {
+    test('fromJson applies the parser ranges', () {
+      expect(GarminHrvDetails.fromJson({'weekly_avg_ms': 900}), isNull);
+      expect(
+          GarminSleepDetails.fromJson(
+              {'resp_rate_lowest': 1, 'spo2_lowest': 20}),
+          isNull);
+      expect(GarminSleepSubScores.fromJson({'rem': 140}), isNull);
+      expect(
+          GarminDailyDetails.fromJson(
+              {'body_battery_charged': 300, 'stress_rest_sec': -1}),
+          isNull);
+      expect(
+          GarminDailyDetails.fromJson({'stress_rest_sec': 60})!.stressRestSec,
+          60);
+    });
+
     test('toJson/fromJson restore every field', () {
       final d = _gdprDays().single;
       expect(GarminHrvDetails.fromJson(d.hrvDetails!.toJson())!.toJson(),
@@ -550,6 +567,137 @@ void main() {
       expect(GarminSleepDetails.fromJson(c.toJson())!.subScores!.qualifiers,
           c.subScores!.qualifiers);
       expect(GarminHrvDetails.fromJson(const {}), isNull);
+    });
+  });
+
+  group('review fixes', () {
+    test('the coach export never contains the activity name', () {
+      final days = [_connectDay()];
+      final report = evaluateGarminHistory(days, profile: _profile);
+      final hist = exportGarminHistoryForCoach(rawDays: days, report: report);
+      final live = exportGarminDayForCoach(
+        input: days.single,
+        snapshot: evaluateGarminToday(days.single,
+            baselines: const GarminPersonalBaselines(), profile: _profile),
+      );
+      for (final e in [hist, live]) {
+        final text = jsonEncode(e.toJson());
+        expect(text, isNot(contains('Morning Run')));
+        expect(text, isNot(contains('activity_name')));
+      }
+      expect(jsonEncode(report.toJson()), isNot(contains('Morning Run')));
+      // Still on the Dart model for the app.
+      expect(report.days.single.workouts.single.activityName, 'Morning Run');
+    });
+
+    test('old-shaped day (resp, SpO2, skin temp only): output unchanged', () {
+      final sleep = {
+        'dailySleepDTO': {
+          'sleepTimeSeconds': 26400,
+          'averageRespirationValue': 14.5,
+          'averageSpO2Value': 95.0,
+          'avgSkinTempDeviationC': 0.4,
+        },
+      };
+      final parsed = GarminDayInput.fromGarminConnectJson(
+        date: '2026-12-10',
+        summary: {'totalSteps': 9000, 'restingHeartRate': 52},
+        sleep: sleep,
+      );
+      expect(parsed.sleepDetails, isNull);
+      expect(parsed.hrvDetails, isNull);
+      expect(parsed.dailyDetails, isNull);
+      // The same day as it was built before the detail fields existed.
+      final before = GarminDayInput(
+        date: '2026-12-10',
+        restingHr: 52,
+        respRate: 14.5,
+        skinTempDeltaC: 0.4,
+        spo2Avg: 95.0,
+        steps: 9000,
+        sleep: GarminSleepInput.fromGarminConnectJson(sleep),
+      );
+      String evalJson(GarminDayInput d) => jsonEncode(
+          evaluateGarminHistory([d], profile: _profile).days.single.toJson());
+      String coachJson(GarminDayInput d) {
+        final r = evaluateGarminHistory([d], profile: _profile);
+        return jsonEncode(
+            exportGarminHistoryForCoach(rawDays: [d], report: r).toJson());
+      }
+
+      expect(evalJson(parsed), evalJson(before));
+      expect(coachJson(parsed), coachJson(before));
+      final keys = [
+        for (final r in exportGarminHistoryForCoach(
+          rawDays: [parsed],
+          report: evaluateGarminHistory([parsed], profile: _profile),
+        ).metrics)
+          r.key,
+      ];
+      expect(keys.toSet().length, keys.length, reason: 'no duplicate rows');
+      for (final k in ['sleep_resp_avg', 'sleep_spo2_avg', 'skin_temp_dev_c']) {
+        expect(keys, isNot(contains(k)));
+      }
+    });
+
+    test('tryFromGarminConnectJson returns null without a start time', () {
+      final noStart = {
+        'activityId': 9,
+        'duration': 1800.0,
+        'activityType': {'typeKey': 'running'},
+      };
+      expect(GarminWorkoutInput.tryFromGarminConnectJson(noStart), isNull);
+      expect(() => GarminWorkoutInput.fromGarminConnectJson(noStart),
+          throwsFormatException);
+      final ok =
+          GarminWorkoutInput.tryFromGarminConnectJson(_connectActivity());
+      expect(ok!.startMs, greaterThan(0));
+    });
+
+    test('awakeCount and restlessness are not read as sub-scores', () {
+      final sub = GarminSleepSubScores.fromGarminJson({
+        'awakeCount': 3,
+        'restlessness': 40,
+        'restlessnessScore': 40,
+      });
+      expect(sub, isNull);
+    });
+
+    test('-1 placeholder falls back to the GDPR stress aggregator', () {
+      final d = GarminDailyDetails.fromGarminJson({
+        'restStressDuration': -1,
+        'highStressDuration': -1,
+        'allDayStress': {
+          'aggregatorList': [
+            {'type': 'TOTAL', 'restDuration': 30000, 'highDuration': 900},
+          ],
+        },
+      })!;
+      expect(d.stressRestSec, 30000);
+      expect(d.stressHighSec, 900);
+      expect(
+          GarminDailyDetails.fromGarminJson({'lowStressDuration': -1}), isNull);
+    });
+
+    test('GDPR sleep details come only from the longest session', () {
+      final days = parseGarminGdprExport(sleepRecords: [
+        {
+          'calendarDate': '2026-12-10',
+          'sleepTimeSeconds': 26400,
+          'lowestRespiration': 11.0,
+        },
+        {
+          'calendarDate': '2026-12-10',
+          'sleepTimeSeconds': 1800,
+          'highestRespiration': 25.0,
+          'restlessMomentsCount': 5,
+          'lowestRespiration': 9.0,
+        },
+      ]);
+      final s = days.single.sleepDetails!;
+      expect(s.respRateLowest, 11.0);
+      expect(s.respRateHighest, isNull);
+      expect(s.restlessMomentsCount, isNull);
     });
   });
 }

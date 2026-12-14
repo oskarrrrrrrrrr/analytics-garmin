@@ -64,19 +64,22 @@ carries the de-duplicated groups and adds `garmin_hrv` / `garmin_sleep` /
 | `GarminDayInput.hrvDetails` → `GarminHrvDetails.status` (`balanced`/`unbalanced`/`low`/`poor`), `.statusCode` (poor 0 … balanced 3) | `hrvSummary.status` | `garmin_hrv_status` (code) |
 | `.weeklyAvgMs`, `.lastNight5MinHighMs` | `hrvSummary.weeklyAvg`, `.lastNight5MinHigh` | `hrv_weekly_avg`, `hrv_last_night_5min_high` |
 | `.baselineLowUpperMs`, `.baselineBalancedLowMs`, `.baselineBalancedUpperMs` | `hrvSummary.baseline.lowUpper/balancedLow/balancedUpper` | `hrv_baseline_low_upper`, `hrv_baseline_balanced_low`, `hrv_baseline_balanced_upper` |
-| `GarminDayInput.sleepDetails` → `GarminSleepDetails.respRateAvg/respRateLowest/respRateHighest` | `averageRespirationValue`/`lowest…`/`highest…` · GDPR `averageRespiration`/`lowestRespiration`/`highestRespiration` | `sleep_resp_avg`, `sleep_resp_min`, `sleep_resp_max` |
-| `.spo2Avg`, `.spo2Lowest` | `averageSpO2Value`, `lowestSpO2Value` · GDPR `spo2SleepSummary.averageSPO2/lowestSPO2` | `sleep_spo2_avg`, `sleep_spo2_min` |
-| `.skinTempDeviationC` | `avgSkinTempDeviationC` | `skin_temp_dev_c` |
+| `GarminDayInput.sleepDetails` → `GarminSleepDetails.respRateLowest/respRateHighest` (average stays `GarminDayInput.respRate`) | `lowestRespirationValue`/`highestRespirationValue` · GDPR `lowestRespiration`/`highestRespiration` | `sleep_resp_min`, `sleep_resp_max` |
+| `.spo2Lowest` (average stays `GarminDayInput.spo2Avg`) | `lowestSpO2Value` · GDPR `spo2SleepSummary.lowestSPO2` | `sleep_spo2_min` |
 | `.avgSleepStress`, `.restlessMomentsCount` | `avgSleepStress`, `restlessMomentsCount` (DTO or wrapper) | `sleep_stress_avg`, `restless_moments` |
 | `.subScores` → `GarminSleepSubScores.duration/quality/recovery/rem/deep/light/awakeningsCount/awakeTime/restfulness/interruptions/stress` (0..100) and `.qualifiers` (`{component: 'GOOD'}`) | GDPR `sleepScores.durationScore`, `qualityScore`, …; Connect `sleepScores.<component>.qualifierKey` (Connect has no numeric sub-scores) | `garmin_sleep_<name>_score` (snake_case name) |
-| `GarminDayInput.dailyDetails` → `GarminDailyDetails.bodyBatteryCharged/bodyBatteryDrained/bodyBatteryAtWake` | `bodyBatteryChargedValue`/`DrainedValue`/`AtWakeTime` · GDPR `bodyBattery.chargedValue/drainedValue`, stat `WAKEUP` | `body_battery_charged`, `body_battery_drained`, `body_battery_at_wake` |
+| `GarminDayInput.dailyDetails` → `GarminDailyDetails.bodyBatteryCharged/bodyBatteryDrained/bodyBatteryAtWake` | `bodyBatteryChargedValue`/`DrainedValue`/`AtWakeTime` · GDPR `bodyBattery.chargedValue/drainedValue`, stat `WAKEUP`/`ATWAKE` (**unconfirmed** stat names, not seen in a real export yet) | `body_battery_charged`, `body_battery_drained`, `body_battery_at_wake` |
 | `.stressRestSec/stressLowSec/stressMediumSec/stressHighSec` | `restStressDuration`, … · GDPR `allDayStress.aggregatorList[TOTAL].restDuration`, … | `stress_rest_sec`, `stress_low_sec`, `stress_medium_sec`, `stress_high_sec` |
 | `.intensityMinutesModerate/intensityMinutesVigorous` | `moderateIntensityMinutes`, `vigorousIntensityMinutes` | `intensity_min_moderate`, `intensity_min_vigorous` |
 | `.floorsClimbed` | `floorsAscended`, else `floorsAscendedInMeters / 3.048` | `floors_climbed` |
-| `GarminWorkoutInput` / `GarminWorkoutSummary` `.activityName`, `.elevationGainM`, `.averageSpeedMps`, `.aerobicTrainingEffect`, `.anaerobicTrainingEffect`, `.vo2MaxValue` | `activityName`, `elevationGain` (m), `averageSpeed` (m/s), `aerobicTrainingEffect`, `anaerobicTrainingEffect`, `vO2MaxValue` · GDPR `name`, `elevationGain` (cm), `avgSpeed` (cm/ms) | `v_sessions` extra columns `activity_name`, `elevation_gain_m`, `average_speed_mps`, `aerobic_te`, `anaerobic_te`, `vo2max` (only when present) |
+| `GarminWorkoutInput` / `GarminWorkoutSummary` `.activityName` (Dart only, never in `toJson` or the coach export: Garmin auto-names reveal the home city), `.elevationGainM`, `.averageSpeedMps`, `.aerobicTrainingEffect`, `.anaerobicTrainingEffect`, `.vo2MaxValue` | `activityName`, `elevationGain` (m), `averageSpeed` (m/s), `aerobicTrainingEffect`, `anaerobicTrainingEffect`, `vO2MaxValue` · GDPR `name`, `elevationGain` (cm), `avgSpeed` (cm/ms) | `v_sessions` extra columns `elevation_gain_m`, `average_speed_mps`, `aerobic_te`, `anaerobic_te`, `vo2max` (only when present) |
 
-New parser: `GarminWorkoutInput.fromGarminConnectJson` reads one Connect
-activity object (`activityType.typeKey`, `startTimeGMT`, `duration` in s).
+New parser: `GarminWorkoutInput.tryFromGarminConnectJson` reads one Connect
+activity object (`activityType.typeKey`, `startTimeGMT`, `duration` in s) and
+returns null without a start time; `fromGarminConnectJson` throws instead.
+Garmin's `-1` "no data" placeholder counts as missing. `fromJson` applies the
+same plausibility ranges as the parsers. In the GDPR export, sleep details
+come only from the longest session of a date.
 `GarminDayInput.hasObservations` is unchanged: detail fields alone do not make
 a day count as observed.
 

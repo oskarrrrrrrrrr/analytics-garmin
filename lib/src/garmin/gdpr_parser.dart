@@ -225,14 +225,11 @@ List<GarminDayInput> parseGarminGdprExport({
     // Keep the longest valid sleep session if multiple entries exist for a date.
     final prevSec = acc.sleep?.effectiveSleepSec ?? 0;
     final curSec = parsedSleep.effectiveSleepSec ?? 0;
-    final sleepDetails = GarminSleepDetails.fromGarminJson(row);
     if (acc.sleep == null || curSec > prevSec) {
       acc.sleep = parsedSleep;
-      if (sleepDetails != null) {
-        acc.sleepDetails = sleepDetails.mergedWith(acc.sleepDetails);
-      }
-    } else if (sleepDetails != null) {
-      acc.sleepDetails = acc.sleepDetails?.mergedWith(sleepDetails) ?? sleepDetails;
+      // Sleep details belong to the chosen (longest) session only; a shorter
+      // session never fills gaps.
+      acc.sleepDetails = GarminSleepDetails.fromGarminJson(row);
     }
 
     final napSec = _i(row['napTimeSeconds']);

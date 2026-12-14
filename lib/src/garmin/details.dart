@@ -11,7 +11,12 @@
 
 /// Canonical Garmin HRV status labels (lowercase), as reported by
 /// `hrvSummary.status` (`BALANCED`, `UNBALANCED`, `LOW`, `POOR`).
-const List<String> kGarminHrvStatuses = ['balanced', 'unbalanced', 'low', 'poor'];
+const List<String> kGarminHrvStatuses = [
+  'balanced',
+  'unbalanced',
+  'low',
+  'poor'
+];
 
 /// Garmin's overnight HRV status block (`hrvSummary`).
 class GarminHrvDetails {
@@ -72,16 +77,15 @@ class GarminHrvDetails {
     if (json == null) return null;
     final m = json['hrvSummary'] is Map ? json['hrvSummary'] as Map : json;
     final base = m['baseline'] is Map ? m['baseline'] as Map : const {};
-    double? ms(Object? v) => _range(_dbl(v), 1.0, 350.0);
     final d = GarminHrvDetails(
       status: normalizeStatus(m['status'] ?? m['hrvStatus']),
-      weeklyAvgMs: ms(m['weeklyAvg'] ?? m['weeklyAverage']),
-      lastNight5MinHighMs: ms(m['lastNight5MinHigh']),
-      baselineLowUpperMs: ms(base['lowUpper'] ?? m['baselineLowUpper']),
+      weeklyAvgMs: _hrvMs(m['weeklyAvg'] ?? m['weeklyAverage']),
+      lastNight5MinHighMs: _hrvMs(m['lastNight5MinHigh']),
+      baselineLowUpperMs: _hrvMs(base['lowUpper'] ?? m['baselineLowUpper']),
       baselineBalancedLowMs:
-          ms(base['balancedLow'] ?? m['baselineBalancedLow']),
+          _hrvMs(base['balancedLow'] ?? m['baselineBalancedLow']),
       baselineBalancedUpperMs:
-          ms(base['balancedUpper'] ?? m['baselineBalancedUpper']),
+          _hrvMs(base['balancedUpper'] ?? m['baselineBalancedUpper']),
     );
     return d.isEmpty ? null : d;
   }
@@ -127,11 +131,11 @@ class GarminHrvDetails {
     if (json == null) return null;
     final d = GarminHrvDetails(
       status: normalizeStatus(json['status']),
-      weeklyAvgMs: _dbl(json['weekly_avg_ms']),
-      lastNight5MinHighMs: _dbl(json['last_night_5min_high_ms']),
-      baselineLowUpperMs: _dbl(json['baseline_low_upper_ms']),
-      baselineBalancedLowMs: _dbl(json['baseline_balanced_low_ms']),
-      baselineBalancedUpperMs: _dbl(json['baseline_balanced_upper_ms']),
+      weeklyAvgMs: _hrvMs(json['weekly_avg_ms']),
+      lastNight5MinHighMs: _hrvMs(json['last_night_5min_high_ms']),
+      baselineLowUpperMs: _hrvMs(json['baseline_low_upper_ms']),
+      baselineBalancedLowMs: _hrvMs(json['baseline_balanced_low_ms']),
+      baselineBalancedUpperMs: _hrvMs(json['baseline_balanced_upper_ms']),
     );
     return d.isEmpty ? null : d;
   }
@@ -200,9 +204,9 @@ class GarminSleepSubScores {
     'rem': ['remScore', 'rem'],
     'deep': ['deepScore', 'deep'],
     'light': ['lightScore', 'light'],
-    'awakenings_count': ['awakeningsCountScore', 'awakeCount'],
+    'awakenings_count': ['awakeningsCountScore'],
     'awake_time': ['awakeTimeScore', 'awakeTime'],
-    'restfulness': ['restfulnessScore', 'restfulness', 'restlessness'],
+    'restfulness': ['restfulnessScore', 'restfulness'],
     'interruptions': ['interruptionsScore', 'interruptions'],
     'stress': ['stressScore', 'stress'],
   };
@@ -214,8 +218,7 @@ class GarminSleepSubScores {
         final raw = json[k];
         // Connect nests `{value, qualifierKey}`; only a `value` that is a
         // score is used (percentage/count components use other keys).
-        final v = raw is Map ? null : _dbl(raw);
-        final r = _range(v, 0.0, 100.0);
+        final r = raw is Map ? null : _score(raw);
         if (r != null) return r;
       }
       return null;
@@ -275,17 +278,17 @@ class GarminSleepSubScores {
     if (json == null) return null;
     final q = json['qualifiers'];
     final s = GarminSleepSubScores(
-      duration: _dbl(json['duration']),
-      quality: _dbl(json['quality']),
-      recovery: _dbl(json['recovery']),
-      rem: _dbl(json['rem']),
-      deep: _dbl(json['deep']),
-      light: _dbl(json['light']),
-      awakeningsCount: _dbl(json['awakenings_count']),
-      awakeTime: _dbl(json['awake_time']),
-      restfulness: _dbl(json['restfulness']),
-      interruptions: _dbl(json['interruptions']),
-      stress: _dbl(json['stress']),
+      duration: _score(json['duration']),
+      quality: _score(json['quality']),
+      recovery: _score(json['recovery']),
+      rem: _score(json['rem']),
+      deep: _score(json['deep']),
+      light: _score(json['light']),
+      awakeningsCount: _score(json['awakenings_count']),
+      awakeTime: _score(json['awake_time']),
+      restfulness: _score(json['restfulness']),
+      interruptions: _score(json['interruptions']),
+      stress: _score(json['stress']),
       qualifiers: q is Map
           ? Map.unmodifiable({
               for (final e in q.entries)
@@ -299,21 +302,20 @@ class GarminSleepSubScores {
 
 /// Overnight vitals and sleep extras from Garmin's sleep payload
 /// (`dailySleepDTO` in Garmin Connect, one `*_sleepData.json` row in GDPR).
+///
+/// Values that already live on `GarminDayInput` (average respiration
+/// `respRate`, average SpO2 `spo2Avg`, skin-temp deviation `skinTempDeltaC`)
+/// are deliberately NOT repeated here, so old-shaped days produce no block.
 class GarminSleepDetails {
-  /// Respiration during sleep, breaths/min (`averageRespirationValue`,
-  /// `lowestRespirationValue`, `highestRespirationValue`).
-  final double? respRateAvg;
+  /// Lowest / highest respiration during sleep, breaths/min
+  /// (`lowestRespirationValue`, `highestRespirationValue`; GDPR
+  /// `lowestRespiration`, `highestRespiration`).
   final double? respRateLowest;
   final double? respRateHighest;
 
-  /// Sleep SpO2 in % (`averageSpO2Value` / `lowestSpO2Value`, or GDPR
-  /// `spo2SleepSummary.averageSPO2` / `lowestSPO2`).
-  final double? spo2Avg;
+  /// Lowest sleep SpO2 in % (`lowestSpO2Value`; GDPR
+  /// `spo2SleepSummary.lowestSPO2`).
   final double? spo2Lowest;
-
-  /// Skin temperature deviation from the personal baseline, °C
-  /// (`avgSkinTempDeviationC`). Relative signal, not core temperature.
-  final double? skinTempDeviationC;
 
   /// Average stress during sleep, 0..100 (`avgSleepStress`).
   final double? avgSleepStress;
@@ -325,24 +327,18 @@ class GarminSleepDetails {
   final GarminSleepSubScores? subScores;
 
   const GarminSleepDetails({
-    this.respRateAvg,
     this.respRateLowest,
     this.respRateHighest,
-    this.spo2Avg,
     this.spo2Lowest,
-    this.skinTempDeviationC,
     this.avgSleepStress,
     this.restlessMomentsCount,
     this.subScores,
   });
 
   bool get isEmpty =>
-      respRateAvg == null &&
       respRateLowest == null &&
       respRateHighest == null &&
-      spo2Avg == null &&
       spo2Lowest == null &&
-      skinTempDeviationC == null &&
       avgSleepStress == null &&
       restlessMomentsCount == null &&
       (subScores?.isEmpty ?? true);
@@ -352,7 +348,8 @@ class GarminSleepDetails {
   /// and `avgSleepStress` are also read from the wrapper when present.
   static GarminSleepDetails? fromGarminJson(Map? json) {
     if (json == null) return null;
-    final dto = json['dailySleepDTO'] is Map ? json['dailySleepDTO'] as Map : json;
+    final dto =
+        json['dailySleepDTO'] is Map ? json['dailySleepDTO'] as Map : json;
     Object? any(List<String> keys) {
       for (final k in keys) {
         final v = dto[k] ?? json[k];
@@ -361,25 +358,19 @@ class GarminSleepDetails {
       return null;
     }
 
-    final spo2Summary =
-        dto['spo2SleepSummary'] is Map ? dto['spo2SleepSummary'] as Map : const {};
-    double? resp(Object? v) => _range(_dbl(v), 4.0, 60.0);
-    double? spo2(Object? v) => _range(_dbl(v), 50.0, 100.0);
-    final restless = _int(any(['restlessMomentsCount', 'restlessMoments']));
+    final spo2Summary = dto['spo2SleepSummary'] is Map
+        ? dto['spo2SleepSummary'] as Map
+        : const {};
     final scores = dto['sleepScores'] is Map ? dto['sleepScores'] as Map : null;
     final d = GarminSleepDetails(
-      respRateAvg: resp(any(['averageRespirationValue', 'averageRespiration'])),
-      respRateLowest: resp(any(['lowestRespirationValue', 'lowestRespiration'])),
+      respRateLowest:
+          _resp(any(['lowestRespirationValue', 'lowestRespiration'])),
       respRateHighest:
-          resp(any(['highestRespirationValue', 'highestRespiration'])),
-      spo2Avg: spo2(spo2Summary['averageSPO2'] ?? any(['averageSpO2Value'])),
-      spo2Lowest: spo2(spo2Summary['lowestSPO2'] ?? any(['lowestSpO2Value'])),
-      skinTempDeviationC:
-          _range(_dbl(any(['avgSkinTempDeviationC'])), -5.0, 5.0),
-      avgSleepStress:
-          _range(_dbl(any(['avgSleepStress', 'averageSleepStress'])), 0.0, 100.0),
+          _resp(any(['highestRespirationValue', 'highestRespiration'])),
+      spo2Lowest: _spo2(spo2Summary['lowestSPO2'] ?? any(['lowestSpO2Value'])),
+      avgSleepStress: _stress(any(['avgSleepStress', 'averageSleepStress'])),
       restlessMomentsCount:
-          (restless != null && restless >= 0 && restless <= 2000) ? restless : null,
+          _restless(any(['restlessMomentsCount', 'restlessMoments'])),
       subScores: GarminSleepSubScores.fromGarminJson(scores),
     );
     return d.isEmpty ? null : d;
@@ -388,12 +379,9 @@ class GarminSleepDetails {
   GarminSleepDetails mergedWith(GarminSleepDetails? o) => o == null
       ? this
       : GarminSleepDetails(
-          respRateAvg: respRateAvg ?? o.respRateAvg,
           respRateLowest: respRateLowest ?? o.respRateLowest,
           respRateHighest: respRateHighest ?? o.respRateHighest,
-          spo2Avg: spo2Avg ?? o.spo2Avg,
           spo2Lowest: spo2Lowest ?? o.spo2Lowest,
-          skinTempDeviationC: skinTempDeviationC ?? o.skinTempDeviationC,
           avgSleepStress: avgSleepStress ?? o.avgSleepStress,
           restlessMomentsCount: restlessMomentsCount ?? o.restlessMomentsCount,
           subScores: subScores?.mergedWith(o.subScores) ?? o.subScores,
@@ -401,12 +389,9 @@ class GarminSleepDetails {
 
   Map<String, double> toCoachMetrics() => {
         ..._compact({
-          'sleep_resp_avg': respRateAvg,
           'sleep_resp_min': respRateLowest,
           'sleep_resp_max': respRateHighest,
-          'sleep_spo2_avg': spo2Avg,
           'sleep_spo2_min': spo2Lowest,
-          'skin_temp_dev_c': skinTempDeviationC,
           'sleep_stress_avg': avgSleepStress,
           'restless_moments': restlessMomentsCount?.toDouble(),
         }),
@@ -415,12 +400,9 @@ class GarminSleepDetails {
 
   Map<String, dynamic> toJson() => {
         ..._compact({
-          'resp_rate_avg': respRateAvg,
           'resp_rate_lowest': respRateLowest,
           'resp_rate_highest': respRateHighest,
-          'spo2_avg': spo2Avg,
           'spo2_lowest': spo2Lowest,
-          'skin_temp_deviation_c': skinTempDeviationC,
           'avg_sleep_stress': avgSleepStress,
         }),
         if (restlessMomentsCount != null)
@@ -432,14 +414,11 @@ class GarminSleepDetails {
   static GarminSleepDetails? fromJson(Map? json) {
     if (json == null) return null;
     final d = GarminSleepDetails(
-      respRateAvg: _dbl(json['resp_rate_avg']),
-      respRateLowest: _dbl(json['resp_rate_lowest']),
-      respRateHighest: _dbl(json['resp_rate_highest']),
-      spo2Avg: _dbl(json['spo2_avg']),
-      spo2Lowest: _dbl(json['spo2_lowest']),
-      skinTempDeviationC: _dbl(json['skin_temp_deviation_c']),
-      avgSleepStress: _dbl(json['avg_sleep_stress']),
-      restlessMomentsCount: _int(json['restless_moments_count']),
+      respRateLowest: _resp(json['resp_rate_lowest']),
+      respRateHighest: _resp(json['resp_rate_highest']),
+      spo2Lowest: _spo2(json['spo2_lowest']),
+      avgSleepStress: _stress(json['avg_sleep_stress']),
+      restlessMomentsCount: _restless(json['restless_moments_count']),
       subScores: GarminSleepSubScores.fromJson(
         json['sub_scores'] is Map ? json['sub_scores'] as Map : null,
       ),
@@ -502,7 +481,8 @@ class GarminDailyDetails {
 
   static GarminDailyDetails? fromGarminJson(Map? json) {
     if (json == null) return null;
-    final bb = json['bodyBattery'] is Map ? json['bodyBattery'] as Map : const {};
+    final bb =
+        json['bodyBattery'] is Map ? json['bodyBattery'] as Map : const {};
     double? bbAtWake;
     final stats = bb['bodyBatteryStatList'];
     if (stats is List) {
@@ -524,29 +504,22 @@ class GarminDailyDetails {
         }
       }
     }
-    double? bbv(Object? v) => _range(_dbl(v), 0.0, 100.0);
-    int? secs(Object? a, Object? b) {
-      final v = _int(a) ?? _int(b);
-      return (v != null && v >= 0 && v <= 86400) ? v : null;
-    }
-
-    int? mins(Object? v) {
-      final m = _int(v);
-      return (m != null && m >= 0 && m <= 1440) ? m : null;
-    }
+    // Garmin writes -1 for "no data": treat any negative as missing so the
+    // GDPR aggregator fallback still applies.
+    int? secs(Object? a, Object? b) => _secs(a) ?? _secs(b);
 
     final floorsRaw = _dbl(json['floorsAscended']);
     final floorsM = _dbl(json['floorsAscendedInMeters']);
-    final floors = _range(floorsRaw ?? (floorsM != null ? floorsM / 3.048 : null),
-        0.0, 2000.0);
+    final floors =
+        _floors(floorsRaw) ?? _floors(floorsM != null ? floorsM / 3.048 : null);
     final d = GarminDailyDetails(
       bodyBatteryCharged:
-          bbv(json['bodyBatteryChargedValue'] ?? bb['chargedValue']),
+          _bb(json['bodyBatteryChargedValue']) ?? _bb(bb['chargedValue']),
       bodyBatteryDrained:
-          bbv(json['bodyBatteryDrainedValue'] ?? bb['drainedValue']),
-      bodyBatteryAtWake: bbv(json['bodyBatteryAtWakeTime'] ??
-          json['bodyBatteryAtWake'] ??
-          bbAtWake),
+          _bb(json['bodyBatteryDrainedValue']) ?? _bb(bb['drainedValue']),
+      bodyBatteryAtWake: _bb(json['bodyBatteryAtWakeTime']) ??
+          _bb(json['bodyBatteryAtWake']) ??
+          _bb(bbAtWake),
       stressRestSec:
           secs(json['restStressDuration'], totalStress['restDuration']),
       stressLowSec: secs(json['lowStressDuration'], totalStress['lowDuration']),
@@ -554,8 +527,8 @@ class GarminDailyDetails {
           secs(json['mediumStressDuration'], totalStress['mediumDuration']),
       stressHighSec:
           secs(json['highStressDuration'], totalStress['highDuration']),
-      intensityMinutesModerate: mins(json['moderateIntensityMinutes']),
-      intensityMinutesVigorous: mins(json['vigorousIntensityMinutes']),
+      intensityMinutesModerate: _mins(json['moderateIntensityMinutes']),
+      intensityMinutesVigorous: _mins(json['vigorousIntensityMinutes']),
       floorsClimbed: floors,
     );
     return d.isEmpty ? null : d;
@@ -611,16 +584,16 @@ class GarminDailyDetails {
   static GarminDailyDetails? fromJson(Map? json) {
     if (json == null) return null;
     final d = GarminDailyDetails(
-      bodyBatteryCharged: _dbl(json['body_battery_charged']),
-      bodyBatteryDrained: _dbl(json['body_battery_drained']),
-      bodyBatteryAtWake: _dbl(json['body_battery_at_wake']),
-      stressRestSec: _int(json['stress_rest_sec']),
-      stressLowSec: _int(json['stress_low_sec']),
-      stressMediumSec: _int(json['stress_medium_sec']),
-      stressHighSec: _int(json['stress_high_sec']),
-      intensityMinutesModerate: _int(json['intensity_minutes_moderate']),
-      intensityMinutesVigorous: _int(json['intensity_minutes_vigorous']),
-      floorsClimbed: _dbl(json['floors_climbed']),
+      bodyBatteryCharged: _bb(json['body_battery_charged']),
+      bodyBatteryDrained: _bb(json['body_battery_drained']),
+      bodyBatteryAtWake: _bb(json['body_battery_at_wake']),
+      stressRestSec: _secs(json['stress_rest_sec']),
+      stressLowSec: _secs(json['stress_low_sec']),
+      stressMediumSec: _secs(json['stress_medium_sec']),
+      stressHighSec: _secs(json['stress_high_sec']),
+      intensityMinutesModerate: _mins(json['intensity_minutes_moderate']),
+      intensityMinutesVigorous: _mins(json['intensity_minutes_vigorous']),
+      floorsClimbed: _floors(json['floors_climbed']),
     );
     return d.isEmpty ? null : d;
   }
@@ -645,15 +618,37 @@ class GarminDailyDetails {
   final speedIsGdpr = gdprUnits && json['averageSpeed'] == null;
   return (
     activityName: (rawName == null || rawName.isEmpty) ? null : rawName,
-    elevationGainM:
-        _range(elev == null ? null : (gdprUnits ? elev / 100.0 : elev), 0.0, 20000.0),
+    elevationGainM: _range(
+        elev == null ? null : (gdprUnits ? elev / 100.0 : elev), 0.0, 20000.0),
     averageSpeedMps: _range(
-        speed == null ? null : (speedIsGdpr ? speed * 10.0 : speed), 0.0, 100.0),
-    aerobicTrainingEffect: _range(_dbl(json['aerobicTrainingEffect']), 0.0, 5.0),
+        speed == null ? null : (speedIsGdpr ? speed * 10.0 : speed),
+        0.0,
+        100.0),
+    aerobicTrainingEffect:
+        _range(_dbl(json['aerobicTrainingEffect']), 0.0, 5.0),
     anaerobicTrainingEffect:
         _range(_dbl(json['anaerobicTrainingEffect']), 0.0, 5.0),
-    vo2MaxValue: _range(_dbl(json['vO2MaxValue'] ?? json['vo2MaxValue']), 10.0, 100.0),
+    vo2MaxValue:
+        _range(_dbl(json['vO2MaxValue'] ?? json['vo2MaxValue']), 10.0, 100.0),
   );
+}
+
+// Plausibility ranges shared by the Garmin parsers and the persistence
+// `fromJson` readers, so a stored value is held to the same bounds.
+double? _hrvMs(Object? v) => _range(_dbl(v), 1.0, 350.0);
+double? _score(Object? v) => _range(_dbl(v), 0.0, 100.0);
+double? _resp(Object? v) => _range(_dbl(v), 4.0, 60.0);
+double? _spo2(Object? v) => _range(_dbl(v), 50.0, 100.0);
+double? _stress(Object? v) => _range(_dbl(v), 0.0, 100.0);
+double? _bb(Object? v) => _range(_dbl(v), 0.0, 100.0);
+double? _floors(Object? v) => _range(_dbl(v), 0.0, 2000.0);
+int? _restless(Object? v) => _intIn(v, 0, 2000);
+int? _secs(Object? v) => _intIn(v, 0, 86400);
+int? _mins(Object? v) => _intIn(v, 0, 1440);
+
+int? _intIn(Object? v, int min, int max) {
+  final i = _int(v);
+  return (i != null && i >= min && i <= max) ? i : null;
 }
 
 Map<String, double> _compact(Map<String, double?> m) => {

@@ -270,7 +270,19 @@ class GarminWorkoutInput {
   /// activities/search/activities` item or `/activity-service/activity/{id}`
   /// summary). HR streams are not part of that payload; pass them in
   /// [hrSeries] when fetched separately.
+  ///
+  /// Throws [FormatException] when the activity has no usable start time;
+  /// use [tryFromGarminConnectJson] to skip such activities instead.
   factory GarminWorkoutInput.fromGarminConnectJson(
+    Map<String, dynamic> json, {
+    List<GarminTimedValue> hrSeries = const [],
+  }) =>
+      tryFromGarminConnectJson(json, hrSeries: hrSeries) ??
+      (throw const FormatException('Garmin activity without start time'));
+
+  /// Like [fromGarminConnectJson] but returns null when the activity has no
+  /// usable start time (never fabricates a 1970 workout).
+  static GarminWorkoutInput? tryFromGarminConnectJson(
     Map<String, dynamic> json, {
     List<GarminTimedValue> hrSeries = const [],
   }) {
@@ -279,8 +291,8 @@ class GarminWorkoutInput {
         : json;
     final startMs = _parseIsoOrMs(summary['startTimeGMT'], assumeUtc: true) ??
         _parseIsoOrMs(summary['beginTimestamp'], assumeUtc: true) ??
-        _parseIsoOrMs(summary['startTimeLocal']) ??
-        0;
+        _parseIsoOrMs(summary['startTimeLocal']);
+    if (startMs == null || startMs <= 0) return null;
     final durSec = _asDouble(summary['elapsedDuration']) ??
         _asDouble(summary['duration']) ??
         0.0;
