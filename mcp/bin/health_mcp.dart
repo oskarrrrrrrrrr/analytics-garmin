@@ -30,6 +30,7 @@ Future<void> main(List<String> argv) async {
           ..addOption('host', defaultsTo: '127.0.0.1')
           ..addOption('port', defaultsTo: '8765')
           ..addMultiOption('allow-origin', help: 'Browser Origin allowed to call /mcp')
+          ..addMultiOption('allow-host', help: 'Host header name accepted on /mcp (default: any)')
           ..addFlag('no-auth', negatable: false, help: 'HTTP without bearer token (loopback only)'))
     ..addCommand('import-tokens', ArgParser()..addFlag('no-verify', negatable: false))
     ..addCommand('login')
@@ -90,7 +91,8 @@ Future<void> main(List<String> argv) async {
 const _usage = '''
 health_mcp — MCP server for Garmin health data (openstrap_analytics)
 
-  serve [--http --host H --port P]   run the server (default: stdio)
+  serve [--http --host H --port P --allow-host NAME]
+                                     run the server (default: stdio)
   import-tokens FILE|-               store Garmin DI token JSON (verified first)
   login                              sign in with e-mail/password (+2FA)
   import-gdpr ZIP [--overwrite]      import a Garmin GDPR export
@@ -150,6 +152,7 @@ Future<void> _serve(HealthPaths paths, ArgResults? cmd) async {
       bearerToken: cmd['no-auth'] == true ? null : token,
       allowNoAuth: cmd['no-auth'] == true,
       allowedOrigins: (cmd['allow-origin'] as List<String>).toSet(),
+      allowedHosts: (cmd['allow-host'] as List<String>).map((h) => h.toLowerCase()).toSet(),
     ),
     log: stderr.writeln,
   );
