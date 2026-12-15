@@ -230,43 +230,47 @@ List<GarminDayInput> parseGarminGdprExport({
       // Sleep details belong to the chosen (longest) session only; a shorter
       // session never fills gaps.
       acc.sleepDetails = GarminSleepDetails.fromGarminJson(row);
+
+      // Score and nightly vitals likewise come from the chosen session, so a
+      // short fragment listed after the main sleep cannot overwrite them.
+      final sleepScores = row['sleepScores'];
+      if (sleepScores is Map) {
+        final overall = sleepScores['overall'];
+        final gScore = _inRange(
+          overall is Map
+              ? _d(overall['value'])
+              : _d(sleepScores['overallScore']),
+          0.0,
+          100.0,
+        );
+        if (gScore != null) acc.garminSleepScore = gScore;
+      }
+
+      final sleepResp = _inRange(
+        _d(row['averageRespiration']) ?? _d(row['averageRespirationValue']),
+        4.0,
+        60.0,
+      );
+      if (sleepResp != null) acc.respRate = sleepResp;
+
+      final skinTemp = _inRange(_d(row['avgSkinTempDeviationC']), -5.0, 5.0);
+      if (skinTemp != null) acc.skinTempDeltaC = skinTemp;
+
+      final sleepSpo2 = _inRange(
+        _d(row['spo2SleepSummary'] is Map
+                ? (row['spo2SleepSummary'] as Map)['averageSPO2']
+                : null) ??
+            _d(row['averageSpO2Value']),
+        50.0,
+        100.0,
+      );
+      if (sleepSpo2 != null) acc.spo2Avg = sleepSpo2;
     }
 
     final napSec = _i(row['napTimeSeconds']);
     if (napSec != null && napSec > 0 && napSec <= 43200 && acc.naps.isEmpty) {
       acc.naps.add(GarminSleepInput(totalSleepSec: napSec));
     }
-
-    final sleepScores = row['sleepScores'];
-    if (sleepScores is Map) {
-      final overall = sleepScores['overall'];
-      final gScore = _inRange(
-        overall is Map ? _d(overall['value']) : _d(sleepScores['overallScore']),
-        0.0,
-        100.0,
-      );
-      if (gScore != null) acc.garminSleepScore = gScore;
-    }
-
-    final sleepResp = _inRange(
-      _d(row['averageRespiration']) ?? _d(row['averageRespirationValue']),
-      4.0,
-      60.0,
-    );
-    if (sleepResp != null) acc.respRate = sleepResp;
-
-    final skinTemp = _inRange(_d(row['avgSkinTempDeviationC']), -5.0, 5.0);
-    if (skinTemp != null) acc.skinTempDeltaC = skinTemp;
-
-    final sleepSpo2 = _inRange(
-      _d(row['spo2SleepSummary'] is Map
-              ? (row['spo2SleepSummary'] as Map)['averageSPO2']
-              : null) ??
-          _d(row['averageSpO2Value']),
-      50.0,
-      100.0,
-    );
-    if (sleepSpo2 != null) acc.spo2Avg = sleepSpo2;
   }
 
   // 3. *_hrv*.json — Overnight HRV Status / Readings.
@@ -330,10 +334,13 @@ List<GarminDayInput> parseGarminGdprExport({
     if (startMs == null) continue;
     // Prefer local activity date from `startTimeLocal` so workouts just after
     // local midnight (e.g. 00:30 CEST) land on the local calendar day.
-    final localDate = _extractDate(act['startTimeLocal']);
+    // The GDPR export stores `startTimeLocal` as epoch millis of the local
+    // wall clock, so read those as UTC to get the local calendar date.
+    final rawLocal = act['startTimeLocal'];
+    final localDate =
+        rawLocal is num ? _wallClockDate(rawLocal) : _extractDate(rawLocal);
     final dt = DateTime.fromMillisecondsSinceEpoch(startMs, isUtc: true);
-    final date = localDate ??
-        '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+    final date = localDate ?? _ymd(dt);
 
     // Duration in Garmin GDPR `summarizedActivities` is milliseconds
     // (camelCase `startTimeGmt` schema); Connect API / `durationInSeconds` uses
@@ -358,17 +365,17 @@ List<GarminDayInput> parseGarminGdprExport({
         .toString()
         .trim();
     final sport = rawSport.isEmpty ? 'other' : rawSport;
-    final distCmOrM = _d(act['distance']);
-    // Garmin summarizedActivities stores distance in cm and calories in kcal
-    // (sometimes already meters in API payloads; preserve as-is if small).
-    final distM = (distCmOrM == null || distCmOrM < 0)
-        ? null
-        : (distCmOrM > 100000 ? distCmOrM / 100.0 : distCmOrM);
-
-    final extras = parseGarminActivityExtras(
-      act,
-      gdprUnits: act.containsKey('startTimeGmt'),
+    // Garmin GDPR summarizedActivities (camelCase `startTimeGmt` schema)
+    // stores distance in cm; Connect-style payloads already use meters.
+    final gdprUnits = act.containsKey('startTimeGmt');
+    final rawDist = _d(act['distance']);
+    final distM = _inRange(
+      rawDist == null ? null : (gdprUnits ? rawDist / 100.0 : rawDist),
+      0.0,
+      500000.0,
     );
+
+    final extras = parseGarminActivityExtras(act, gdprUnits: gdprUnits);
     final actId = act['activityId']?.toString();
     final acc = dayFor(date);
     if (actId != null && actId.isNotEmpty) {
@@ -405,6 +412,19 @@ List<GarminDayInput> parseGarminGdprExport({
 
   final sortedDates = byDate.keys.toList()..sort();
   return [for (final d in sortedDates) byDate[d]!.build()];
+}
+
+String _ymd(DateTime dt) => '${dt.year.toString().padLeft(4, '0')}-'
+    '${dt.month.toString().padLeft(2, '0')}-'
+    '${dt.day.toString().padLeft(2, '0')}';
+
+/// Calendar date of epoch millis that encode a local wall-clock time (GDPR
+/// `startTimeLocal`), independent of the host time zone.
+String? _wallClockDate(num ms) {
+  if (!ms.isFinite || ms.abs() > 8.64e15) return null;
+  final dt = DateTime.fromMillisecondsSinceEpoch(ms.toInt(), isUtc: true);
+  if (dt.year < 1970 || dt.year > 2100) return null;
+  return _ymd(dt);
 }
 
 String? _extractDate(Object? raw) {

@@ -324,14 +324,33 @@ class GarminWorkoutInput {
 
   /// Parse an Intervals.icu activity JSON (with optional `streams` map holding
   /// `time` in seconds and `heartrate` in bpm).
+  ///
+  /// Throws [FormatException] when the activity has no usable start time;
+  /// use [tryFromIntervalsIcuJson] to skip such activities instead.
   factory GarminWorkoutInput.fromIntervalsIcuJson(
+    Map<String, dynamic> json, {
+    List<int>? timeSecStream,
+    List<num?>? hrStream,
+  }) =>
+      tryFromIntervalsIcuJson(
+        json,
+        timeSecStream: timeSecStream,
+        hrStream: hrStream,
+      ) ??
+      (throw const FormatException(
+        'Intervals.icu activity without start time',
+      ));
+
+  /// Like [fromIntervalsIcuJson] but returns null when the activity has no
+  /// usable start time (never fabricates a 1970 workout).
+  static GarminWorkoutInput? tryFromIntervalsIcuJson(
     Map<String, dynamic> json, {
     List<int>? timeSecStream,
     List<num?>? hrStream,
   }) {
     final startMs = _parseIsoOrMs(json['start_date']) ??
-        _parseIsoOrMs(json['start_date_local']) ??
-        0;
+        _parseIsoOrMs(json['start_date_local']);
+    if (startMs == null || startMs <= 0) return null;
     final rawElapsed =
         _asInt(json['elapsed_time']) ?? _asInt(json['moving_time']) ?? 0;
     final elapsedSec = rawElapsed > 0 ? rawElapsed : 0;
