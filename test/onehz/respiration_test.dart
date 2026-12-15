@@ -315,7 +315,7 @@ void main() {
       // wrong (verified by disabling the slow-heart-half fit): the sweeps'
       // own generators, reproduced exactly.
       ({List<double> nn, List<double> t}) designNight(
-          double hr0, double br0, int seed) {
+          double hr0, double br0, int seed, {double k = 0}) {
         final r = math.Random(
             seed * 7919 + (hr0 * 100).round() + (br0 * 10).round());
         final phi = r.nextDouble() * 6.28;
@@ -325,7 +325,9 @@ void main() {
           final sec = clock / 1000;
           final rem = (sec % 5400) > 3600 && (sec % 5400) < 4800 ? 6.0 : 0.0;
           final hr = hr0 + 3 * math.sin(2 * math.pi * sec / 5400 + phi) + rem;
-          final br = br0 + 0.7 * math.sin(2 * math.pi * sec / 1300 + phi);
+          final br = br0 +
+              k * (hr - hr0) +
+              0.7 * math.sin(2 * math.pi * sec / 1300 + phi);
           phase += 2 * math.pi * (br / 60) * (sec - prev);
           prev = sec;
           final v = 60000 / hr +
@@ -444,6 +446,112 @@ void main() {
         expect(snap.value!.brpm, batch.value!.brpm);
         expect(snap.confidence, batch.confidence);
         expect(snap.note, batch.note);
+      });
+
+      // BEAT-LEVEL PHASE TEST. Breathing that rises with heart rate through
+      // the night defeats the slope test: the fold of a faster rate is then
+      // the reading that follows heart rate LESS. Beat by beat a fold still
+      // follows the heartbeat exactly, and breathing does not. The nights are
+      // `tool/rsa_alias_corpus.dart`'s `coupled` corpus, reproduced exactly.
+      test('rsaPhaseTracking: pooled coefficient, its error, its minimum', () {
+        final same = rsaPhaseTracking([2, 4, 6, 8, 10], [2, 4, 6, 8, 10])!;
+        expect(same.c, closeTo(1, 1e-12));
+        expect(same.se, closeTo(0, 1e-12));
+        // Σ num / Σ den: a sub-window weighs by its lever arm, not equally.
+        final pooled = rsaPhaseTracking([0, 0, 0, 0, 10], [1, 1, 1, 1, 10])!;
+        expect(pooled.c, closeTo(10 / 14, 1e-12));
+        expect(pooled.se, greaterThan(0));
+        expect(rsaPhaseTracking([1, 1, 1, 1], [1, 1, 1, 1]), isNull,
+            reason: 'under five sub-windows');
+        expect(rsaPhaseTracking([1, 1, 1, 1, 0], [1, 1, 1, 1, 0]), isNull,
+            reason: 'a sub-window without a lever arm does not count');
+        expect(rsaPhaseTracking([1, 1], [1, 1, 1]), isNull);
+      });
+
+      test('breathing rising 0.75 br/min per bpm: the fold the slope test '
+          'passed (true ~24.5 at HR 44, was 20.1) is withheld', () {
+        final m = rate(designNight(44, 24, 0, k: 0.75));
+        expect(m.present, isFalse, reason: 'got ${m.value?.brpm}');
+        expect(m.note, contains('beat by beat'));
+        expect(m.note, contains('alias'));
+      });
+
+      test('breathing rising 0.3 br/min per bpm: a 16 br/min breather past '
+          'the limit is still REPORTED', () {
+        final m = rate(designNight(42, 16, 0, k: 0.3));
+        expect(m.present, isTrue, reason: m.note);
+        expect(m.value!.brpm!, closeTo(16.1, 1.0));
+        expect(m.note, contains('kept because'));
+        final c = RegExp(r'(-?[0-9.]+) ± [0-9.]+ of the way beat by beat')
+            .firstMatch(m.note!);
+        expect(c, isNotNull, reason: m.note);
+        expect(double.parse(c!.group(1)!), closeTo(0, 0.3),
+            reason: 'breathing does not follow the heartbeat');
+      });
+
+      test('a rate above the 30 br/min claim folded under the limit (true 30 '
+          'at HR 44, was 13.3) is withheld as an alias', () {
+        // The fold of 30 is 14, under the alias limit, so the peak counts as
+        // unambiguous and neither tracking test is asked. Its phase still
+        // follows the heartbeat.
+        const hr = 44, br = 30, seed = 1;
+        final r = math.Random(hr * 1000 + br * 10 + seed);
+        final nn = <double>[], t = <double>[];
+        var clock = 0.0, phase = r.nextDouble() * 6.28, prev = 0.0;
+        while (clock < 90 * 60 * 1000) {
+          final sec = clock / 1000;
+          final b = br + 1.0 * math.sin(2 * math.pi * sec / 1200 + seed);
+          phase += 2 * math.pi * (b / 60) * (sec - prev);
+          prev = sec;
+          final v = 60000.0 / hr +
+              (50 * 12 / br) * math.sin(phase) +
+              20 * math.sin(2 * math.pi * 0.08 * sec + seed) +
+              (r.nextDouble() - .5) * 16;
+          clock += v;
+          nn.add(v);
+          t.add(clock);
+        }
+        final m = rate((nn: nn, t: t));
+        expect(m.present, isFalse, reason: 'got ${m.value?.brpm}');
+        expect(m.note, startsWith('HF peak is an alias'));
+      });
+
+      test('stream and batch agree on a night the phase test withholds', () {
+        final x = designNight(44, 24, 0, k: 0.75);
+        final c = correctRr(x.nn, rrTsMs: x.t);
+        final batch = rsaRespRate(c.nn, c.nnTimesMs,
+            artifactFraction: 1 - c.cleanFraction);
+        var stream = RsaRespStream()
+          ..fold(c.nn.sublist(0, 4000), c.nnTimesMs.sublist(0, 4000));
+        stream = RsaRespStream.fromJson(
+            jsonDecode(jsonEncode(stream.toJson())) as Map<String, dynamic>);
+        stream.fold(c.nn.sublist(4000), c.nnTimesMs.sublist(4000));
+        final snap = stream.snapshot(artifactFraction: 1 - c.cleanFraction);
+        expect(batch.present, isFalse);
+        expect(snap.present, isFalse);
+        expect(snap.note, batch.note);
+      });
+
+      test('a version-4 checkpoint (no phase sums) is refused', () {
+        final x = driftNight(43, 14);
+        final c = correctRr(x.nn, rrTsMs: x.t);
+        final stream = RsaRespStream()
+          ..fold(c.nn.sublist(0, 4000), c.nnTimesMs.sublist(0, 4000));
+        final json =
+            jsonDecode(jsonEncode(stream.toJson())) as Map<String, dynamic>;
+        expect(json['version'], 5);
+        expect(() => RsaRespStream.fromJson({...json, 'version': 4}),
+            throwsFormatException);
+        final closed = [
+          for (final seg in json['closed'] as List)
+            Map<String, dynamic>.from(seg as Map)
+        ];
+        final peak = closed.indexWhere((seg) => seg['pn'] != null);
+        expect(peak, isNonNegative, reason: 'a closed sub-window with a peak');
+        closed[peak] = {...closed[peak], 'pn': null};
+        expect(() => RsaRespStream.fromJson({...json, 'closed': closed}),
+            throwsFormatException,
+            reason: 'a peak without its phase sums');
       });
 
       test('under ~39 bpm nothing is unambiguous: withheld up front', () {

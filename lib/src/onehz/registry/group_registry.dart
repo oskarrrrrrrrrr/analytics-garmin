@@ -217,7 +217,7 @@ const GroupRegistry kAnalyticsGroupRegistry = GroupRegistry(1, <GroupDecl>[
   GroupDecl(
     id: 'night.rhythm',
     kind: GroupKind.algorithm,
-    counter: 3, // 3: RSA respiratory rate at a low heart rate (alias limit per peak, heart-rate tracking)
+    counter: 4, // 3: RSA respiratory rate at a low heart rate (alias limit per peak, heart-rate tracking); 4: beat-level phase test and alias veto
     members: ['rsaRespRate', 'cvhrApneaScreen', 'decelerationCapacity'],
     api: [
       'accelerationCapacity',
