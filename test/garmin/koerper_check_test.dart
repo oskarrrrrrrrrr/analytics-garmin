@@ -754,6 +754,47 @@ void main() {
       expect(day.light, KoerperLight.yellow);
     });
 
+    // Mostly rest days: every third day load 80, otherwise 0. The median
+    // over all days is 0, so the ratio rule used to never fire.
+    double? restHeavy(int i) => i % 3 == 0 ? 80.0 : 0.0;
+
+    test('a hard day after mostly rest days is a training confounder', () {
+      final nights = [
+        for (var i = 0; i < 40; i++) _night(i, load: restHeavy(i)),
+        _night(40, override: twoOutside, load: 300),
+      ];
+      final day = _last(nights);
+      expect(day.confounders, [KoerperCause.trainingLoad]);
+      expect(day.likelyCause, KoerperCause.trainingLoad);
+      expect(day.light, KoerperLight.green);
+    });
+
+    test('a usual session after mostly rest days is not a confounder', () {
+      final nights = [
+        for (var i = 0; i < 40; i++) _night(i, load: restHeavy(i)),
+        _night(40, override: twoOutside, load: 100),
+      ];
+      final day = _last(nights);
+      expect(day.confounders, isEmpty);
+      expect(day.light, KoerperLight.yellow);
+    });
+
+    test('fewer training days than trainingLoadMinSessions: no ratio rule',
+        () {
+      // Two sessions in the window: no typical session to compare with.
+      final nights = [
+        for (var i = 0; i < 40; i++)
+          _night(i, load: i == 20 || i == 30 ? 80.0 : 0.0),
+        _night(40, override: twoOutside, load: 300),
+      ];
+      expect(_last(nights).confounders, isEmpty);
+      expect(
+          _last(nights,
+                  config: const KoerperCheckConfig(trainingLoadMinSessions: 2))
+              .confounders,
+          [KoerperCause.trainingLoad]);
+    });
+
     test('load without enough history needs the absolute threshold', () {
       final nights = [
         ..._history(40),

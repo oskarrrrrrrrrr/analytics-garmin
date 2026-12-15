@@ -365,12 +365,17 @@ class KoerperCheckConfig {
   /// Weight per signal, used for confidence and the combined score.
   final Map<KoerperSignal, double> weights;
 
-  /// Previous-day load ≥ this × the user's median load of the baseline window
-  /// counts as a training confounder.
+  /// Previous-day load ≥ this × the user's median load over the TRAINING
+  /// days (load > 0) of the baseline window counts as a training confounder.
   final double trainingLoadRatio;
 
-  /// Minimum load history (nights) before the ratio rule can fire.
+  /// Minimum load history (nights with a known load, rest days included)
+  /// before the ratio rule can fire.
   final int trainingLoadMinHistory;
+
+  /// Minimum training days (load > 0) in the window before the ratio rule
+  /// can fire; with fewer there is no typical session to compare with.
+  final int trainingLoadMinSessions;
 
   /// Optional absolute load threshold in the caller's unit; fires on its own.
   final double? trainingLoadAbsolute;
@@ -431,6 +436,7 @@ class KoerperCheckConfig {
     },
     this.trainingLoadRatio = 1.5,
     this.trainingLoadMinHistory = 7,
+    this.trainingLoadMinSessions = 3,
     this.trainingLoadAbsolute,
     this.trendNights = 14,
   });
@@ -1199,16 +1205,22 @@ List<KoerperCause> _confounders(
     var high =
         cfg.trainingLoadAbsolute != null && load >= cfg.trainingLoadAbsolute!;
     if (!high) {
-      final hist = <double>[];
+      // Compare with the user's typical TRAINING day, not with every day:
+      // with mostly rest days the median over all days is 0, and the ratio
+      // rule could never fire. Rest days still count as known history.
+      var known = 0;
+      final sessions = <double>[];
       for (var j = i - 1; j >= 0; j--) {
         final (dj, nj) = rows[j];
         if (dj < day - cfg.baselineNights) break;
         final l = nj.priorDayTrainingLoad;
-        if (l != null && l.isFinite && l >= 0) hist.add(l);
+        if (l == null || !l.isFinite || l < 0) continue;
+        known++;
+        if (l > 0) sessions.add(l);
       }
-      if (hist.length >= cfg.trainingLoadMinHistory) {
-        final m = median(hist)!;
-        high = m > 0 && load >= cfg.trainingLoadRatio * m;
+      if (known >= cfg.trainingLoadMinHistory &&
+          sessions.length >= cfg.trainingLoadMinSessions) {
+        high = load >= cfg.trainingLoadRatio * median(sessions)!;
       }
     }
     if (high) out.add(KoerperCause.trainingLoad);
