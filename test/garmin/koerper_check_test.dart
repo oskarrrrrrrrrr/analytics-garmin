@@ -836,13 +836,72 @@ void main() {
       ];
     }
 
+    /// Floor the engine applies to [s] for a baseline median of [med].
+    double floorOf(KoerperSignal s, double med) {
+      const cfg = KoerperCheckConfig();
+      final f = cfg.minScale[s]!;
+      return s == KoerperSignal.hrv
+          ? math.max(f, cfg.hrvMinScaleFraction * med)
+          : f;
+    }
+
     for (final s in KoerperSignal.values) {
-      test('${s.name}: constant baseline abstains, never outside', () {
+      test('${s.name}: constant baseline is scored with one step as scale',
+          () {
         final nights = historyWith(s, (_) => constant[s]!)
           ..add(_night(40, override: {
             s: constant[s]! + koerperDirection(s) * 10 * step[s]!,
           }));
         final day = _last(nights);
+        final r = day.reading(s);
+        final scale = math.max(floorOf(s, constant[s]!), step[s]!);
+        expect(r.state, KoerperSignalState.evaluated);
+        expect(r.note, isNull);
+        expect(r.baselineMedian, closeTo(constant[s]!, 1e-9));
+        expect(r.scale, closeTo(scale, 1e-9));
+        expect(r.z, closeTo(10 * step[s]! / scale, 1e-9));
+        expect(r.outside, isTrue);
+      });
+
+      test('${s.name}: constant baseline, one step tonight is not outside',
+          () {
+        final nights = historyWith(s, (_) => constant[s]!)
+          ..add(_night(40, override: {
+            s: constant[s]! + koerperDirection(s) * step[s]!,
+          }));
+        final r = _last(nights).reading(s);
+        expect(r.state, KoerperSignalState.evaluated);
+        expect(r.z, lessThanOrEqualTo(1.0 + 1e-9));
+        expect(r.outside, isFalse);
+      });
+
+      test('${s.name}: quantized baseline below one step is scored', () {
+        // 4 of every 7 nights at v, 3 at v + step (MAD 0, SD ≈ 0.5 step):
+        // the window holds 16 nights at v and 12 at v + step.
+        final nights =
+            historyWith(s, (i) => constant[s]! + (i % 7 < 3 ? step[s]! : 0.0))
+              ..add(_night(40, override: {
+                s: constant[s]! + step[s]!,
+              }));
+        final r = _last(nights).reading(s);
+        expect(r.state, KoerperSignalState.evaluated);
+        expect(r.note, isNull);
+        expect(r.scale,
+            closeTo(math.max(floorOf(s, constant[s]!), step[s]!), 1e-9));
+        // Grouped-data median: v − step/2 + step · 14/16.
+        expect(r.baselineMedian, closeTo(constant[s]! + 0.375 * step[s]!, 1e-9));
+        expect(r.outside, isFalse);
+      });
+
+      test('${s.name}: no floor and no quantum: constant baseline abstains',
+          () {
+        const cfg = KoerperCheckConfig(
+            minScale: {}, quantum: {}, hrvMinScaleFraction: 0);
+        final nights = historyWith(s, (_) => constant[s]!)
+          ..add(_night(40, override: {
+            s: constant[s]! + koerperDirection(s) * 10 * step[s]!,
+          }));
+        final day = _last(nights, config: cfg);
         final r = day.reading(s);
         expect(r.state, KoerperSignalState.abstained);
         expect(r.note, koerperDegenerateBaselineNote);
@@ -852,22 +911,10 @@ void main() {
         expect(day.reasons.where((x) => x.signal == s), isEmpty);
         expect(r.toJson()['note'], koerperDegenerateBaselineNote);
       });
-
-      test('${s.name}: quantized baseline below one step abstains', () {
-        // 4 of every 7 nights at v, 3 at v + step (MAD 0, SD ≈ 0.5 step).
-        final nights =
-            historyWith(s, (i) => constant[s]! + (i % 7 < 3 ? step[s]! : 0.0))
-              ..add(_night(40, override: {
-                s: constant[s]! + koerperDirection(s) * 3 * step[s]!,
-              }));
-        final r = _last(nights).reading(s);
-        expect(r.state, KoerperSignalState.abstained);
-        expect(r.note, koerperBelowQuantumNote);
-        expect(r.outside, isFalse);
-      });
     }
 
-    test('constant RHR 58 and resp 14, then RHR 62 + resp 16: not red', () {
+    test('constant RHR 58 and resp 14, then RHR 62 + resp 16: yellow, not red',
+        () {
       final nights = [
         for (var i = 0; i < 40; i++)
           _night(i, override: {
@@ -880,12 +927,14 @@ void main() {
         }),
       ];
       final day = _last(nights);
-      expect(day.rawLight, isNot(KoerperLight.red));
-      expect(day.rawLight, isNot(KoerperLight.yellow));
-      expect(day.reading(KoerperSignal.restingHr).state,
-          KoerperSignalState.abstained);
-      expect(day.reading(KoerperSignal.respRate).state,
-          KoerperSignalState.abstained);
+      final rhr = day.reading(KoerperSignal.restingHr);
+      final resp = day.reading(KoerperSignal.respRate);
+      expect(rhr.state, KoerperSignalState.evaluated);
+      expect(rhr.z, closeTo(4, 1e-9));
+      expect(resp.state, KoerperSignalState.evaluated);
+      expect(resp.z, closeTo(2, 1e-9));
+      expect(resp.outside, isFalse);
+      expect(day.rawLight, KoerperLight.yellow);
     });
 
     test('resp 14 → 15 alone on a constant baseline is not yellow', () {
@@ -897,7 +946,70 @@ void main() {
       expect(_last(nights).light, KoerperLight.green);
     });
 
-    test('quantized 58/59 RHR never feeds the CUSUM', () {
+    // F1 regression: whole-unit respiration from a stable person (14, every
+    // 6th night 15). It used to abstain every night, so 14 → 19 was green.
+    List<KoerperNight> stableIntegerResp(double tonight) => [
+          for (var i = 0; i < 39; i++)
+            _night(i, override: {
+              KoerperSignal.respRate: i % 6 == 0 ? 15.0 : 14.0,
+            }),
+          _night(39, override: {KoerperSignal.respRate: tonight}),
+        ];
+
+    test('stable whole-unit respiration 14 → 19 flags (strong single)', () {
+      final day = _last(stableIntegerResp(19));
+      final r = day.reading(KoerperSignal.respRate);
+      expect(r.state, KoerperSignalState.evaluated);
+      expect(r.scale, closeTo(1, 1e-9));
+      expect(r.z, greaterThan(4));
+      expect(r.outside, isTrue);
+      expect(
+          day.reasons.where((x) =>
+              x.signal == KoerperSignal.respRate &&
+              x.kind == KoerperReasonKind.strongSingle),
+          hasLength(1));
+      expect(day.light, KoerperLight.yellow);
+    });
+
+    test('stable whole-unit respiration without a jump stays green', () {
+      for (final tonight in [14.0, 15.0]) {
+        final day = _last(stableIntegerResp(tonight));
+        expect(day.reading(KoerperSignal.respRate).state,
+            KoerperSignalState.evaluated);
+        expect(day.reading(KoerperSignal.respRate).outside, isFalse);
+        expect(day.light, KoerperLight.green, reason: '$tonight');
+      }
+    });
+
+    // Same for whole-bpm resting HR 48/49: +12 bpm used to abstain.
+    List<KoerperNight> stableIntegerRhr(double tonight) => [
+          for (var i = 0; i < 39; i++)
+            _night(i, override: {
+              KoerperSignal.restingHr: i % 6 == 0 ? 49.0 : 48.0,
+            }),
+          _night(39, override: {KoerperSignal.restingHr: tonight}),
+        ];
+
+    test('stable whole-bpm resting HR 48 → 60 flags', () {
+      final day = _last(stableIntegerRhr(60));
+      final r = day.reading(KoerperSignal.restingHr);
+      expect(r.state, KoerperSignalState.evaluated);
+      expect(r.z, greaterThan(10));
+      expect(r.outside, isTrue);
+      expect(day.light, KoerperLight.yellow);
+    });
+
+    test('stable whole-bpm resting HR without a jump stays green', () {
+      for (final tonight in [48.0, 49.0]) {
+        final day = _last(stableIntegerRhr(tonight));
+        expect(day.reading(KoerperSignal.restingHr).state,
+            KoerperSignalState.evaluated);
+        expect(day.reading(KoerperSignal.restingHr).outside, isFalse);
+        expect(day.light, KoerperLight.green, reason: '$tonight');
+      }
+    });
+
+    test('quantized 58/59 RHR without a rise never alarms', () {
       final nights = [
         for (var i = 0; i < 60; i++)
           _night(i, override: {
@@ -906,11 +1018,35 @@ void main() {
       ];
       for (final d in koerperCheckSeries(nights)) {
         final r = d.reading(KoerperSignal.restingHr);
-        expect(r.cusum, isNull, reason: d.date);
+        if (r.state != KoerperSignalState.evaluated) continue;
         expect(r.outside, isFalse, reason: d.date);
+        expect(d.light, KoerperLight.green, reason: d.date);
         expect(d.reasons.where((x) => x.kind == KoerperReasonKind.slowRise),
             isEmpty);
       }
+    });
+
+    test('whole-bpm RHR between two grid values does not drift the CUSUM',
+        () {
+      // A true level near 58.4 reads 58 on 3 of 5 nights and 59 on 2. Around
+      // the plain median 58 every night would average z +0.4 > k and the
+      // CUSUM would climb without end; the grouped median keeps it bounded.
+      final nights = [
+        for (var i = 0; i < 160; i++)
+          _night(i, override: {
+            KoerperSignal.restingHr: i % 5 < 2 ? 59.0 : 58.0,
+          }),
+      ];
+      final series = koerperCheckSeries(nights);
+      final cusums = [
+        for (final d in series)
+          if (d.reading(KoerperSignal.restingHr).cusum case final c?) c,
+      ];
+      expect(cusums, isNotEmpty);
+      expect(cusums.reduce(math.max), lessThan(2));
+      final median = series.last.reading(KoerperSignal.restingHr).baselineMedian!;
+      expect(median, greaterThan(58));
+      expect(median, lessThan(59));
     });
 
     test('continuous data with integers mixed in is not mistaken for quantized',
@@ -937,6 +1073,8 @@ void main() {
     });
 
     test('strong signals abstaining count as not measured', () {
+      // Without floor or quantum a constant baseline has no scale at all.
+      const cfg = KoerperCheckConfig(minScale: {}, quantum: {});
       final nights = [
         for (var i = 0; i < 40; i++)
           _night(i, override: {
@@ -945,7 +1083,8 @@ void main() {
             KoerperSignal.skinTemp: 0,
           }),
       ];
-      expect(koerperCheckSeries(nights).last.light, KoerperLight.noData);
+      expect(koerperCheckSeries(nights, config: cfg).last.light,
+          KoerperLight.noData);
     });
 
     test('HRV + SpO₂ both outside still warns yellow', () {

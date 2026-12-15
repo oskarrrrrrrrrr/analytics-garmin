@@ -3,6 +3,17 @@
 ## Unreleased
 
 ### Changed
+- Körper-Check: a constant or whole-unit baseline no longer abstains. Garmin
+  reports nightly respiration and resting HR as integers; a stable person's
+  baseline (14, 14, 15, …) sat below one reporting step and the signal
+  abstained every night, so respiration 14 → 19 was green and resting HR
+  48 → 60 was not scored. Such a baseline is now scored with a scale of at
+  least one quantum (`KoerperCheckConfig.quantum`), centred on the grouped-data
+  median so a level between two grid values cannot drift the CUSUM. A signal
+  abstains only without spread, floor and quantum; the engine no longer emits
+  `koerperBelowQuantumNote`. **Output change** for nights with integer
+  respiration or resting HR: those signals are now evaluated (z, range,
+  CUSUM), and lights can change. Needs an algorithm-version bump in the app.
 - `rsaRespRate` / `RsaRespStream`: a slow sleeping heart no longer withholds the
   whole night. The old gate refused every window whose beat-rate Nyquist was
   under 24 br/min (sleeping HR under ~48 bpm). Each sub-window now withholds
