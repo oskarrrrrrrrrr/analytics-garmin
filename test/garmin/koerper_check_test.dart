@@ -468,6 +468,48 @@ void main() {
   });
 
   group('direction', () {
+    test('a negative overnight Body Battery change is a value, not missing',
+        () {
+      // 39 nights charging +40..+46, tonight the night drained 10 points.
+      final nights = [
+        for (var i = 0; i < 39; i++)
+          _night(i, override: {
+            KoerperSignal.bodyBatteryCharge: 40.0 + i % 7,
+          }),
+        _night(39, override: {KoerperSignal.bodyBatteryCharge: -10}),
+      ];
+      final day = _last(nights);
+      final r = day.reading(KoerperSignal.bodyBatteryCharge);
+      expect(r.state, KoerperSignalState.evaluated);
+      expect(r.value, -10);
+      expect(r.z, greaterThan(0));
+      expect(r.outside, isTrue);
+      expect(
+          day.reasons.where((x) =>
+              x.signal == KoerperSignal.bodyBatteryCharge &&
+              x.kind == KoerperReasonKind.supporting),
+          hasLength(1));
+      expect(day.light, KoerperLight.green, reason: 'support only');
+    });
+
+    test('negative overnight Body Battery nights stay in the baseline', () {
+      final nights = [
+        for (var i = 0; i < 39; i++)
+          _night(i, override: {
+            KoerperSignal.bodyBatteryCharge: i.isEven ? -5.0 : 5.0,
+          }),
+      ];
+      final r = _last(nights).reading(KoerperSignal.bodyBatteryCharge);
+      expect(r.baselineNights, 28);
+      expect(r.state, KoerperSignalState.evaluated);
+      expect(
+          KoerperNight.fromGarminDay(const GarminDayInput(
+            date: '2026-07-01',
+            sleepDetails: GarminSleepDetails(bodyBatteryChange: -12),
+          )).bodyBatteryCharge,
+          -12);
+    });
+
     test('only the illness direction counts', () {
       // Every signal far out in the HEALTHY direction.
       final day = _last(_with([

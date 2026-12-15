@@ -164,7 +164,8 @@ class KoerperNight {
   /// Nightly average SpO₂ (%).
   final double? spo2;
 
-  /// Body Battery charged overnight (points).
+  /// Body Battery change over the night (points, −100..100). Negative after a
+  /// night that drained more than it charged, the most suspicious case.
   final double? bodyBatteryCharge;
 
   /// Average stress during sleep (0..100).
@@ -470,7 +471,8 @@ bool _counts(KoerperSignal s) => koerperRole(s) != KoerperRole.support;
       KoerperSignal.skinTemp => (-5.0, 5.0),
       KoerperSignal.hrv => (1.0, 350.0),
       KoerperSignal.spo2 => (50.0, 100.0),
-      KoerperSignal.bodyBatteryCharge => (0.0, 100.0),
+      // Overnight change: a night can drain more than it charges.
+      KoerperSignal.bodyBatteryCharge => (-100.0, 100.0),
       KoerperSignal.sleepStress => (0.0, 100.0),
     };
 

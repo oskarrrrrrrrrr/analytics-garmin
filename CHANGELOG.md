@@ -14,6 +14,12 @@
   `koerperBelowQuantumNote`. **Output change** for nights with integer
   respiration or resting HR: those signals are now evaluated (z, range,
   CUSUM), and lights can change. Needs an algorithm-version bump in the app.
+- Körper-Check: a negative overnight Body Battery change (a night that
+  drained more than it charged) is a value again. The plausibility bounds
+  were 0..100, so the most suspicious night counted as missing and left the
+  baseline biased upwards; they are now −100..100, as in the sleep parser.
+  **Output change** for the support signal only (it never changes the light):
+  such nights now carry a value, z and possibly a `supporting` reason.
 - `rsaRespRate` / `RsaRespStream`: a slow sleeping heart no longer withholds the
   whole night. The old gate refused every window whose beat-rate Nyquist was
   under 24 br/min (sleeping HR under ~48 bpm). Each sub-window now withholds
