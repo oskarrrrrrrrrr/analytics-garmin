@@ -128,6 +128,10 @@ class GarminDayEvaluation {
   final GarminSleepDetails? sleepDetails;
   final GarminDailyDetails? dailyDetails;
 
+  /// Garmin's intraday Body Battery / stress curves, carried through for
+  /// display. Not read by any computed metric.
+  final GarminIntraday? intraday;
+
   const GarminDayEvaluation({
     required this.date,
     required this.nightly,
@@ -153,6 +157,7 @@ class GarminDayEvaluation {
     this.hrvDetails,
     this.sleepDetails,
     this.dailyDetails,
+    this.intraday,
   });
 
   Map<String, dynamic> toJson() => {
@@ -182,6 +187,7 @@ class GarminDayEvaluation {
         if (hrvDetails != null) 'garmin_hrv': hrvDetails!.toJson(),
         if (sleepDetails != null) 'garmin_sleep': sleepDetails!.toJson(),
         if (dailyDetails != null) 'garmin_daily': dailyDetails!.toJson(),
+        if (intraday != null) 'garmin_intraday': intraday!.toJson(),
       };
 }
 
@@ -787,6 +793,7 @@ GarminHistoryReport evaluateGarminHistory(
       hrvDetails: d.hrvDetails,
       sleepDetails: d.sleepDetails,
       dailyDetails: d.dailyDetails,
+      intraday: d.intraday,
     ));
 
     readinessOutcome.add(readinessMetric.value?.score);
@@ -979,6 +986,7 @@ List<GarminDayInput> _deduplicateAndSortDays(List<GarminDayInput> rawDays) {
             d.sleepDetails?.mergedWith(prev.sleepDetails) ?? prev.sleepDetails,
         dailyDetails:
             d.dailyDetails?.mergedWith(prev.dailyDetails) ?? prev.dailyDetails,
+        intraday: d.intraday?.mergedWith(prev.intraday) ?? prev.intraday,
         sleep: (d.sleep?.effectiveSleepSec ?? 0) > 0 ? d.sleep : prev.sleep,
         naps: d.naps.isNotEmpty ? d.naps : prev.naps,
         workouts: d.workouts.isNotEmpty ? d.workouts : prev.workouts,
