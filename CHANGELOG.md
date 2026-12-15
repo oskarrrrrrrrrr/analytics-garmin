@@ -3,6 +3,39 @@
 ## Unreleased
 
 ### Changed
+- Körper-Check: a constant or whole-unit baseline no longer abstains. Garmin
+  reports nightly respiration and resting HR as integers; a stable person's
+  baseline (14, 14, 15, …) sat below one reporting step and the signal
+  abstained every night, so respiration 14 → 19 was green and resting HR
+  48 → 60 was not scored. Such a baseline is now scored with a scale of at
+  least one quantum (`KoerperCheckConfig.quantum`), centred on the grouped-data
+  median so a level between two grid values cannot drift the CUSUM. A signal
+  abstains only without spread, floor and quantum; the engine no longer emits
+  `koerperBelowQuantumNote`. **Output change** for nights with integer
+  respiration or resting HR: those signals are now evaluated (z, range,
+  CUSUM), and lights can change. Needs an algorithm-version bump in the app.
+- Körper-Check: a negative overnight Body Battery change (a night that
+  drained more than it charged) is a value again. The plausibility bounds
+  were 0..100, so the most suspicious night counted as missing and left the
+  baseline biased upwards; they are now −100..100, as in the sleep parser.
+  **Output change** for the support signal only (it never changes the light):
+  such nights now carry a value, z and possibly a `supporting` reason.
+- Körper-Check: the training-load confounder compares the previous day's
+  load with the median over the window's TRAINING days (load > 0), not over
+  all days. With mostly rest days that median was 0 and even an extreme
+  session never damped the next night. Rest days still count towards
+  `trainingLoadMinHistory`; the new `trainingLoadMinSessions` (default 3)
+  sets how many training days the comparison needs. A mean over all days was
+  rejected: rest days pull it so low that almost every session would count
+  as hard and damp ordinary nights. **Output change:** after a hard day,
+  people who train on fewer than half of the days can now get the
+  `trainingLoad` confounder and a damped light; for people who train on more
+  than half of the days the threshold rises slightly (rest days no longer
+  pull the median down).
+- Körper-Check: `koerperCheck` takes `falseAlarms` and passes it to
+  `koerperCheckSeries`, so false-alarm feedback also applies to the
+  single-night API, as it already did for `koerperCheckSeries` and
+  `koerperCheckHistory`.
 - `rsaRespRate` / `RsaRespStream`: a slow sleeping heart no longer withholds the
   whole night. The old gate refused every window whose beat-rate Nyquist was
   under 24 br/min (sleeping HR under ~48 bpm). Each sub-window now withholds

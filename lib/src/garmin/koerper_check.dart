@@ -38,7 +38,6 @@
 
 import 'dart:math' as math;
 
-import '../onehz/foundations/baseline.dart' show dispersionBelowQuantum;
 import '../onehz/util.dart' show median, round6, stddev;
 import 'models.dart' show GarminDayInput;
 
@@ -103,17 +102,22 @@ enum KoerperSignalState {
   /// Value present and evaluated against a ready baseline.
   evaluated,
 
-  /// Value and enough baseline nights, but the baseline has no usable
-  /// dispersion (constant, or quantized below the instrument's resolution).
-  /// z is undefined, so the signal abstains: not evaluable, never outside.
-  /// [KoerperSignalReading.note] says why.
+  /// Value and enough baseline nights, but no scale at all: the baseline has
+  /// zero spread and the config gives the signal neither a floor
+  /// ([KoerperCheckConfig.minScale]) nor a quantum. z is undefined, so the
+  /// signal abstains: not evaluable, never outside.
+  /// [KoerperSignalReading.note] says why. With the default config a signal
+  /// never abstains: a constant or whole-unit baseline is scored with a scale
+  /// of at least one reporting step.
   abstained,
 }
 
 /// Note on an abstained signal whose baseline has zero spread (MAD and SD 0).
 const String koerperDegenerateBaselineNote = 'degenerate_baseline:scale=0';
 
-/// Note on an abstained signal whose baseline spread sits below its quantum.
+/// Former note on a signal whose baseline spread sat below its quantum. Such
+/// a baseline is now scored with the quantum as its scale, so the engine no
+/// longer emits this note; kept so callers that match on it still compile.
 const String koerperBelowQuantumNote = 'baseline_dispersion_below_quantum';
 
 /// A cause other than illness that can explain the same signature.
@@ -160,7 +164,8 @@ class KoerperNight {
   /// Nightly average SpO₂ (%).
   final double? spo2;
 
-  /// Body Battery charged overnight (points).
+  /// Body Battery change over the night (points, −100..100). Negative after a
+  /// night that drained more than it charged, the most suspicious case.
   final double? bodyBatteryCharge;
 
   /// Average stress during sleep (0..100).
@@ -293,14 +298,15 @@ class KoerperCheckConfig {
 
   /// Smallest scale for HRV as a fraction of its baseline median.
   ///
-  /// [minScale] and this fraction only ever RAISE a real, measured spread.
-  /// They never stand in for a missing one: a zero-spread baseline falls back
-  /// to the SD, and abstains when that is 0 too or below [quantum].
+  /// [minScale], this fraction and [quantum] only ever RAISE the measured
+  /// spread. A zero MAD falls back to the SD; a zero SD leaves the floor and
+  /// the quantum as the scale.
   final double hrvMinScaleFraction;
 
-  /// Reporting resolution per signal. A baseline mostly on this grid whose SD
-  /// is below one step has no dispersion the instrument can resolve, and the
-  /// signal abstains (same guard as `illnessCusum`).
+  /// Reporting resolution per signal. For a baseline mostly on this grid
+  /// (whole-unit respiration or resting HR) or a constant one, the scale is
+  /// at least one step: the instrument cannot resolve less, so a one-step
+  /// change is z ≤ 1. Continuous baselines are unaffected.
   final Map<KoerperSignal, double> quantum;
 
   /// z (illness direction) at which a signal counts as outside its range.
@@ -359,12 +365,17 @@ class KoerperCheckConfig {
   /// Weight per signal, used for confidence and the combined score.
   final Map<KoerperSignal, double> weights;
 
-  /// Previous-day load ≥ this × the user's median load of the baseline window
-  /// counts as a training confounder.
+  /// Previous-day load ≥ this × the user's median load over the TRAINING
+  /// days (load > 0) of the baseline window counts as a training confounder.
   final double trainingLoadRatio;
 
-  /// Minimum load history (nights) before the ratio rule can fire.
+  /// Minimum load history (nights with a known load, rest days included)
+  /// before the ratio rule can fire.
   final int trainingLoadMinHistory;
+
+  /// Minimum training days (load > 0) in the window before the ratio rule
+  /// can fire; with fewer there is no typical session to compare with.
+  final int trainingLoadMinSessions;
 
   /// Optional absolute load threshold in the caller's unit; fires on its own.
   final double? trainingLoadAbsolute;
@@ -425,6 +436,7 @@ class KoerperCheckConfig {
     },
     this.trainingLoadRatio = 1.5,
     this.trainingLoadMinHistory = 7,
+    this.trainingLoadMinSessions = 3,
     this.trainingLoadAbsolute,
     this.trendNights = 14,
   });
@@ -465,9 +477,43 @@ bool _counts(KoerperSignal s) => koerperRole(s) != KoerperRole.support;
       KoerperSignal.skinTemp => (-5.0, 5.0),
       KoerperSignal.hrv => (1.0, 350.0),
       KoerperSignal.spo2 => (50.0, 100.0),
-      KoerperSignal.bodyBatteryCharge => (0.0, 100.0),
+      // Overnight change: a night can drain more than it charges.
+      KoerperSignal.bodyBatteryCharge => (-100.0, 100.0),
       KoerperSignal.sleepStress => (0.0, 100.0),
     };
+
+/// At least half of [values] sit on the [quantum] grid: whole-unit data, as
+/// in `dispersionBelowQuantum`. Continuous nightly averages are not.
+bool _mostlyOnGrid(List<double> values, double quantum) {
+  if (quantum <= 0 || values.isEmpty) return false;
+  var onGrid = 0;
+  for (final v in values) {
+    final r = v / quantum;
+    if ((r - r.roundToDouble()).abs() <= 1e-9) onGrid++;
+  }
+  return onGrid * 2 >= values.length;
+}
+
+/// Median of whole-unit data as grouped data: within the step that holds
+/// the middle observation, interpolate by the share of that step's count
+/// needed to reach half of [values]. Equals the plain median for continuous
+/// data spread evenly over a step and stays inside the median's step.
+double _gridMedian(List<double> values, double quantum) {
+  final counts = <int, int>{};
+  for (final v in values) {
+    final k = (v / quantum).round();
+    counts[k] = (counts[k] ?? 0) + 1;
+  }
+  final keys = counts.keys.toList()..sort();
+  final half = values.length / 2;
+  var below = 0;
+  for (final k in keys) {
+    final c = counts[k]!;
+    if (below + c >= half) return (k - 0.5 + (half - below) / c) * quantum;
+    below += c;
+  }
+  return keys.last * quantum; // unreachable for a non-empty list
+}
 
 double? _clean(KoerperSignal s, double? v) {
   if (v == null || !v.isFinite) return null;
@@ -888,29 +934,41 @@ List<KoerperCheckDay> koerperCheckSeries(
           median([for (final v in hist) (v - med).abs()])! * cfg.madToSigma;
       // Quantized data can collapse the MAD to 0: fall back to the SD.
       if (spread <= 0) spread = stddev(hist) ?? 0;
-      String? abstain;
-      if (spread <= 0 || !spread.isFinite) {
-        abstain = koerperDegenerateBaselineNote;
-      } else if (dispersionBelowQuantum(hist, cfg.quantum[s] ?? 0)) {
-        abstain = koerperBelowQuantumNote;
+      if (!spread.isFinite) spread = 0;
+      var floor = cfg.minScale[s] ?? 0;
+      if (s == KoerperSignal.hrv) {
+        floor = math.max(floor, cfg.hrvMinScaleFraction * med.abs());
       }
-      if (abstain != null) {
+      // Whole-unit data (Garmin's nightly respiration and resting HR) from a
+      // stable person sits on one or two grid values: its spread is below one
+      // reporting step, or 0. That is the instrument's resolution, not missing
+      // dispersion, so the scale is raised to one step instead of abstaining;
+      // a one-step change is then z = 1 and never outside. A constant
+      // baseline counts as on the grid too. Continuous data keeps its own
+      // spread: the quantum only applies to a baseline that sits on the grid.
+      final q = cfg.quantum[s] ?? 0;
+      final gridData = _mostlyOnGrid(hist, q);
+      final onGrid = spread <= 0 || gridData;
+      final scale = math.max(math.max(spread, floor), onGrid ? q : 0.0);
+      // On the grid, the plain median is a grid value and sits up to half a
+      // step off the true centre (true 58.4 bpm reads mostly 58, some 59, so
+      // the median is 58 and every night averages z ≈ +0.4). That bias alone
+      // would let the CUSUM drift up. The grouped-data median interpolates
+      // within the median's step instead.
+      final center = gridData ? _gridMedian(hist, q) : med;
+      if (scale <= 0 || !scale.isFinite) {
+        // Neither a spread, a floor nor a quantum: z is undefined.
         readings.add(KoerperSignalReading(
           signal: s,
           state: KoerperSignalState.abstained,
           value: value,
           baselineMedian: med,
           baselineNights: hist.length,
-          note: abstain,
+          note: koerperDegenerateBaselineNote,
         ));
         continue;
       }
-      var floor = cfg.minScale[s] ?? 0;
-      if (s == KoerperSignal.hrv) {
-        floor = math.max(floor, cfg.hrvMinScaleFraction * med.abs());
-      }
-      final scale = math.max(spread, floor);
-      final z = koerperDirection(s) * (value - med) / scale;
+      final z = koerperDirection(s) * (value - center) / scale;
       final threshold = cfg.outsideZ + (offsets[s] ?? 0);
       final outside = z >= threshold;
 
@@ -946,10 +1004,10 @@ List<KoerperCheckDay> koerperCheckSeries(
         signal: s,
         state: KoerperSignalState.evaluated,
         value: value,
-        baselineMedian: med,
+        baselineMedian: center,
         scale: scale,
-        rangeLow: med - threshold * scale,
-        rangeHigh: med + threshold * scale,
+        rangeLow: center - threshold * scale,
+        rangeHigh: center + threshold * scale,
         z: z,
         outside: outside,
         baselineNights: hist.length,
@@ -1147,16 +1205,22 @@ List<KoerperCause> _confounders(
     var high =
         cfg.trainingLoadAbsolute != null && load >= cfg.trainingLoadAbsolute!;
     if (!high) {
-      final hist = <double>[];
+      // Compare with the user's typical TRAINING day, not with every day:
+      // with mostly rest days the median over all days is 0, and the ratio
+      // rule could never fire. Rest days still count as known history.
+      var known = 0;
+      final sessions = <double>[];
       for (var j = i - 1; j >= 0; j--) {
         final (dj, nj) = rows[j];
         if (dj < day - cfg.baselineNights) break;
         final l = nj.priorDayTrainingLoad;
-        if (l != null && l.isFinite && l >= 0) hist.add(l);
+        if (l == null || !l.isFinite || l < 0) continue;
+        known++;
+        if (l > 0) sessions.add(l);
       }
-      if (hist.length >= cfg.trainingLoadMinHistory) {
-        final m = median(hist)!;
-        high = m > 0 && load >= cfg.trainingLoadRatio * m;
+      if (known >= cfg.trainingLoadMinHistory &&
+          sessions.length >= cfg.trainingLoadMinSessions) {
+        high = load >= cfg.trainingLoadRatio * median(sessions)!;
       }
     }
     if (high) out.add(KoerperCause.trainingLoad);
@@ -1168,10 +1232,14 @@ List<KoerperCause> _confounders(
 
 /// Verdict for one night: [date] if given, else the most recent night.
 /// Returns null when that night is not in [nights].
+///
+/// [falseAlarms] is the same feedback as in [koerperCheckSeries]: dates the
+/// user marked as false alarms, with the signals concerned.
 KoerperCheckDay? koerperCheck(
   List<KoerperNight> nights, {
   String? date,
   KoerperCheckConfig config = const KoerperCheckConfig(),
+  Map<String, Set<KoerperSignal>> falseAlarms = const {},
 }) {
   final target = date == null ? null : DateTime.tryParse(date);
   if (date != null && target == null) return null;
@@ -1184,7 +1252,8 @@ KoerperCheckDay? koerperCheck(
                 when _dayNumber(d) <= _dayNumber(target))
               n,
         ];
-  final series = koerperCheckSeries(relevant, config: config);
+  final series =
+      koerperCheckSeries(relevant, config: config, falseAlarms: falseAlarms);
   if (series.isEmpty) return null;
   final last = series.last;
   if (target != null &&
