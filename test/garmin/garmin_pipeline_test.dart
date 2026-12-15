@@ -403,6 +403,53 @@ void main() {
       return out;
     }
 
+    test('daily strain banks a walk after a quiet morning instead of '
+        'cancelling it (bankDailyLoad)', () {
+      final days = syntheticHistory(41); // day 40: no workout (odd index)
+      final last = days.last;
+      final wakeMs = last.sleep!.endMs!;
+      // Waking HR: 6 h quiet at the resting rate, then a 40 min walk at
+      // 100 bpm (below the exercise floor), then quiet again.
+      final hr = <GarminTimedValue>[
+        for (final p in last.hrSeries)
+          if (p.tsMs < wakeMs) p,
+        for (var m = 0; m < 360; m += 2)
+          GarminTimedValue(wakeMs + m * 60000, 52.0),
+        for (var m = 360; m < 400; m += 2)
+          GarminTimedValue(wakeMs + m * 60000, 100.0),
+        for (var m = 400; m < 480; m += 2)
+          GarminTimedValue(wakeMs + m * 60000, 52.0),
+      ];
+      days[days.length - 1] = GarminDayInput(
+        date: last.date,
+        restingHr: last.restingHr,
+        hrvNightlyMs: last.hrvNightlyMs,
+        hrSeries: hr,
+        respRate: last.respRate,
+        skinTempDeltaC: last.skinTempDeltaC,
+        steps: last.steps,
+        sleep: last.sleep,
+      );
+      final prior = evaluateGarminHistory(
+        days.sublist(0, days.length - 1),
+        profile: profile,
+      );
+      final today = evaluateGarminToday(
+        days.last,
+        baselines: prior.baselinesForNextDay,
+        profile: profile,
+      );
+      expect(today.strainScore.present, isTrue, reason: today.strainScore.note);
+      expect(today.strainScore.value!, greaterThan(0.0),
+          reason: 'the quiet morning must not cancel the walk');
+      final curve = [for (final p in today.strainCurve) p.value];
+      expect(curve, isNotEmpty);
+      for (var i = 1; i < curve.length; i++) {
+        expect(curve[i], greaterThanOrEqualTo(curve[i - 1]));
+      }
+      expect(curve.last, closeTo(today.strainScore.value!, 1e-6));
+    });
+
     test('honours cold-start abstention and computes multi-month & cross-year rollups', () {
       // 95 days spanning Nov 2025 -> Feb 2026 (2 years, 4 months).
       final report = evaluateGarminHistory(

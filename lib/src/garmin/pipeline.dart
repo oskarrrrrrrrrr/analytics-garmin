@@ -636,6 +636,8 @@ GarminHistoryReport evaluateGarminHistory(
         quietHrr: quietMetric.value!.hrr,
         sex: profile.sex,
         quietSettled: quietMetric.value!.settled,
+        // Same daily banking as the live Today path (daily_live.dart).
+        bankDailyLoad: true,
       );
     } else {
       strainMetric = Metric<double>.absent(

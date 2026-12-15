@@ -396,7 +396,8 @@ class NetTrimp {
   /// because x ≥ 0.40 ≥ Q and x·y(x) is increasing.
   final double exercise;
 
-  /// Σ over every other valid minute of (x·y(x) − Q·y(Q)). Either sign.
+  /// Signed residual over the other valid minutes. In daily mode this
+  /// holds banked bouts of ordinary activity above the quiet rate.
   final double living;
 
   /// Valid (finite, > 0 bpm) minutes the sums ran over.
@@ -436,9 +437,10 @@ NetTrimp? netTrimpAboveQuiet(
   required double? maxHr,
   required double? quietHrr,
   required Sex sex,
+  bool bankDailyLoad = false,
 }) {
   if (!_netAnchorsValid(restingHr, maxHr, quietHrr)) return null;
-  final acc = _NetAccumulator(restingHr!, maxHr!, quietHrr!, sex);
+  final acc = _NetAccumulator(restingHr!, maxHr!, quietHrr!, sex, bankDailyLoad);
   for (final hr in hrPerMin) {
     acc.add(hr);
   }
@@ -454,9 +456,17 @@ class _NetAccumulator {
   final double quietRate;
   var exercise = 0.0;
   var living = 0.0;
+  // Daily curve only. Credit separate sustained rises after a return to
+  // baseline. Retain the single largest excursion as a floor. Isolated
+  // upticks must not accumulate as hundreds of tiny workouts.
+  final bool bankDailyLoad;
+  double peakLiving = 0, boutPeak = 0, completed = 0;
+  int above = 0;
+  bool sustained = false;
+
   var minutes = 0;
 
-  _NetAccumulator(this.restingHr, double maxHr, double quietHrr, Sex sex)
+  _NetAccumulator(this.restingHr, double maxHr, double quietHrr, Sex sex, this.bankDailyLoad)
       : reserve = maxHr - restingHr,
         female = sex == Sex.female,
         quietRate = quietHrr *
@@ -464,19 +474,36 @@ class _NetAccumulator {
 
   /// Adds one minute; false (and no change) for an off-skin/non-finite one.
   bool add(double hr) {
-    if (!hr.isFinite || hr <= 0) return false; // same guard as banisterTrimp
+    if (!hr.isFinite || hr <= 0) {
+      above = 0;
+      return false;
+    } // same guard as banisterTrimp
     final x = math.min(1.0, math.max(0.0, (hr - restingHr) / reserve));
     final e = x * StrainScorer.banisterY(x, female: female) - quietRate;
     if (x >= exerciseFloorHrr) {
+      above = 0;
       exercise += e;
     } else {
       living += e;
+      if (bankDailyLoad) {
+        living = math.max(0.0, living);
+        above = e > 0 ? above + 1 : 0;
+        // Three elevated minutes is a noise guard, not a zone threshold.
+        sustained = sustained || above >= 3;
+        boutPeak = math.max(boutPeak, living);
+        peakLiving = math.max(peakLiving, sustained ? completed + boutPeak : boutPeak);
+        if (living == 0) {
+          if (sustained) completed += boutPeak;
+          sustained = false;
+          boutPeak = 0;
+        }
+      }
     }
     minutes++;
     return true;
   }
 
-  NetTrimp get result => NetTrimp(exercise, living, minutes);
+  NetTrimp get result => NetTrimp(exercise, bankDailyLoad ? peakLiving : living, minutes);
 }
 
 /// Headline 0–21 strain from per-minute wake HR: Banister TRIMP above this
@@ -495,10 +522,11 @@ Metric<double> strainScoreFromSeries(
   required double? quietHrr,
   required Sex sex,
   required bool quietSettled,
+  bool bankDailyLoad = false,
 }) {
   const inputs = ['hr_per_min', 'resting_hr', 'max_hr', 'quiet_waking_hrr'];
   final n = netTrimpAboveQuiet(hrPerMin,
-      restingHr: restingHr, maxHr: maxHr, quietHrr: quietHrr, sex: sex);
+      restingHr: restingHr, maxHr: maxHr, quietHrr: quietHrr, sex: sex, bankDailyLoad: bankDailyLoad);
   if (n == null) {
     return const Metric<double>.absent(
       tier: Tier.estimate,
@@ -540,9 +568,10 @@ List<double>? strainCurveFromSeries(
   required double? maxHr,
   required double? quietHrr,
   required Sex sex,
+  bool bankDailyLoad = false,
 }) {
   if (!_netAnchorsValid(restingHr, maxHr, quietHrr)) return null;
-  final acc = _NetAccumulator(restingHr!, maxHr!, quietHrr!, sex);
+  final acc = _NetAccumulator(restingHr!, maxHr!, quietHrr!, sex, bankDailyLoad);
   final out = List<double>.filled(hrPerMin.length, 0.0);
   var last = 0.0;
   for (var i = 0; i < hrPerMin.length; i++) {

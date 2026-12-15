@@ -456,6 +456,9 @@ GarminIntradaySnapshot evaluateGarminToday(
       quietHrr: quietMetric.value!.hrr,
       sex: profile.sex,
       quietSettled: quietMetric.value!.settled,
+      // Daily mode: quiet minutes before a walk must not cancel the day's
+      // effort, and separate sustained bouts add up (Tom's edge-estimates).
+      bankDailyLoad: true,
     );
     final rawCurve = strainCurveFromSeries(
       wakingHr.hrPerMin,
@@ -463,6 +466,7 @@ GarminIntradaySnapshot evaluateGarminToday(
       maxHr: maxHr,
       quietHrr: quietMetric.value!.hrr,
       sex: profile.sex,
+      bankDailyLoad: true,
     );
     if (rawCurve != null && rawCurve.length == wakingHr.minuteBuckets.length) {
       for (var i = 0; i < rawCurve.length; i++) {
