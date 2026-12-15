@@ -10,7 +10,7 @@ export 'src/garmin/models.dart';
 export 'src/garmin/hr_adapter.dart';
 export 'src/garmin/sleep_adapter.dart';
 export 'src/garmin/daily_live.dart';
-export 'src/garmin/pipeline.dart';
+export 'src/garmin/pipeline.dart' hide deduplicateAndSortGarminDays;
 export 'src/garmin/coach_export.dart';
 export 'src/garmin/gdpr_parser.dart';
 export 'src/garmin/koerper_check.dart';
