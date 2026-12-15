@@ -12,8 +12,10 @@
 import '../onehz/types.dart' show RrSeries, Sex;
 import '../onehz/workout/calories.dart' show WorkoutUserProfile;
 import 'details.dart';
+import 'intraday.dart';
 
 export 'details.dart';
+export 'intraday.dart';
 
 /// Canonical `deviceFamily` stamp for Garmin watch data ingested into
 /// `openstrap_analytics`.
@@ -447,6 +449,11 @@ class GarminDayInput {
   /// buckets, intensity minutes, floors). Null when Garmin sent none.
   final GarminDailyDetails? dailyDetails;
 
+  /// Garmin's intraday Body Battery and stress curves (`dailyStress`),
+  /// downsampled for storage. Display only: no computed metric reads it.
+  /// Null when Garmin sent none.
+  final GarminIntraday? intraday;
+
   /// Optional main sleep session for this wake day.
   final GarminSleepInput? sleep;
 
@@ -492,6 +499,7 @@ class GarminDayInput {
     this.hrvDetails,
     this.sleepDetails,
     this.dailyDetails,
+    this.intraday,
     this.sleep,
     this.naps = const [],
     this.workouts = const [],
@@ -508,6 +516,8 @@ class GarminDayInput {
   ///   - [hrv]: `/hrv-service/hrv/...`
   ///   - [sleep]: `/wellness-service/wellness/dailySleepData/...`
   ///   - [respiration]: `/wellness-service/wellness/daily/respiration/...`
+  ///   - [dailyStress]: `/wellness-service/wellness/dailyStress/...`
+  ///     (intraday Body Battery and stress curves, see [GarminIntraday])
   ///   - [workouts]: pre-parsed list of [GarminWorkoutInput]
   factory GarminDayInput.fromGarminConnectJson({
     required String date,
@@ -517,6 +527,7 @@ class GarminDayInput {
     Map<String, dynamic>? sleep,
     Map<String, dynamic>? respiration,
     Map<String, dynamic>? trainingReadiness,
+    Map<String, dynamic>? dailyStress,
     List<GarminWorkoutInput> workouts = const [],
     Set<String> journalTags = const {},
     bool? lutealPhase,
@@ -680,6 +691,7 @@ class GarminDayInput {
       hrvDetails: GarminHrvDetails.fromGarminJson(hrv),
       sleepDetails: GarminSleepDetails.fromGarminJson(sleep),
       dailyDetails: GarminDailyDetails.fromGarminJson(summary),
+      intraday: GarminIntraday.fromGarminDailyStressJson(dailyStress),
       sleep: parsedSleep,
       naps: naps,
       workouts: workouts,

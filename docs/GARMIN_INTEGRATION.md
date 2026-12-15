@@ -84,6 +84,38 @@ come only from the longest session of a date.
 `GarminDayInput.hasObservations` is unchanged: detail fields alone do not make
 a day count as observed.
 
+### Intraday Body Battery and stress curves
+
+`GarminIntraday` (`lib/src/garmin/intraday.dart`) carries Garmin's own
+intraday curves from `/wellness-service/wellness/dailyStress/{date}` for the
+Today screen. They are Garmin's values, carried through; no computed metric
+reads them, and `hasObservations` ignores them.
+
+- Input: `GarminDayInput.fromGarminConnectJson(dailyStress: ...)` or
+  `GarminIntraday.fromGarminDailyStressJson(json)`. Columns come from
+  `stressValueDescriptorsDTOList` / `bodyBatteryValueDescriptorsDTOList`
+  (`key`/`index` or Garmin's `bodyBatteryValueDescriptorKey`/`...Index`);
+  without usable descriptors the positional layout is used (stress
+  `[tsMs, level]`, Body Battery `[tsMs, status, level, version]`). Rows that
+  are null, short, non-numeric, out of 0..100 or outside 2000..2100 are
+  skipped; rows are sorted, and a duplicate timestamp keeps the last row.
+- Stress `-1` (unmeasured) and `-2` (activity) give no point; their raw sample
+  counts are `stressUnmeasuredCount` / `stressActivityCount`.
+- Storage: at most one point per 15-min bucket (`kGarminIntradayBucketMs`,
+  epoch-aligned). Each bucket keeps the lower median of its samples at the
+  bucket start; the last bucket keeps Garmin's last raw sample, so the curve
+  ends at the current value. Deterministic and idempotent. A bucket with no
+  valid sample has no point; `bodyBatterySegments` / `stressSegments`
+  (`garminCurveSegments`) split the curve there for drawing gaps.
+- Persistence: `toJson()`/`fromJson()` (`[tMs, level]` pairs);
+  `GarminDayEvaluation.toJson()` adds `garmin_intraday` only when present.
+  Duplicate days keep the newer curve and fill an empty one from the older.
+- `bodyBatterySummary(intraday, daily: dailyDetails)` returns the current
+  level, the last point's time, and charged/drained since midnight. Garmin's
+  daily totals (`GarminDailyDetails.bodyBatteryCharged/Drained`) are used when
+  both are passed (`totalsFromGarmin`); otherwise the sum of rises and falls
+  along the stored curve, which is a lower bound because of the downsampling.
+
 ## Hardening & performance
 
 - **Physiological bounds & outlier rejection:** All parsers and adapters reject non-finite values, BLE sentinels (`255` bpm), negative durations, and out-of-range spikes (`HR 25..240`, `RHR 25..160`, `HRV 1..350 ms`, `Resp 4..60 /min`, `SpO2 50..100 %`, `SkinTemp Δ -5..+5 °C`) while coercing stringified numbers (`"54.0"`) cleanly.
