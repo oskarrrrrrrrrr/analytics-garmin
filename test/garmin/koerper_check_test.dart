@@ -149,6 +149,21 @@ void main() {
     expect(high(after.last, KoerperSignal.hrv), high(prior.last, KoerperSignal.hrv));
   });
 
+  test('koerperCheck passes false-alarm feedback through', () {
+    const s = KoerperSignal.restingHr;
+    final rows = List.generate(48, (i) => _night(i));
+    final feedback = {
+      for (var i = 40; i < 47; i++) _date(i): {s},
+    };
+    final series = koerperCheckSeries(rows, falseAlarms: feedback);
+    final latest = koerperCheck(rows, falseAlarms: feedback)!;
+    expect(latest.toJson(), series.last.toJson());
+    expect(latest.reading(s).rangeHigh,
+        isNot(koerperCheck(rows)!.reading(s).rangeHigh));
+    final dated = koerperCheck(rows, date: _date(44), falseAlarms: feedback)!;
+    expect(dated.toJson(), series[44].toJson());
+  });
+
   group('baseline', () {
     test('uses 28 nights and skips the 2 most recent', () {
       final day = _last(_history(41));

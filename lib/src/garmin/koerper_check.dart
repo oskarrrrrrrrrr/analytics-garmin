@@ -1232,10 +1232,14 @@ List<KoerperCause> _confounders(
 
 /// Verdict for one night: [date] if given, else the most recent night.
 /// Returns null when that night is not in [nights].
+///
+/// [falseAlarms] is the same feedback as in [koerperCheckSeries]: dates the
+/// user marked as false alarms, with the signals concerned.
 KoerperCheckDay? koerperCheck(
   List<KoerperNight> nights, {
   String? date,
   KoerperCheckConfig config = const KoerperCheckConfig(),
+  Map<String, Set<KoerperSignal>> falseAlarms = const {},
 }) {
   final target = date == null ? null : DateTime.tryParse(date);
   if (date != null && target == null) return null;
@@ -1248,7 +1252,8 @@ KoerperCheckDay? koerperCheck(
                 when _dayNumber(d) <= _dayNumber(target))
               n,
         ];
-  final series = koerperCheckSeries(relevant, config: config);
+  final series =
+      koerperCheckSeries(relevant, config: config, falseAlarms: falseAlarms);
   if (series.isEmpty) return null;
   final last = series.last;
   if (target != null &&

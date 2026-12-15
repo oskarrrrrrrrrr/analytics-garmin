@@ -32,6 +32,10 @@
   `trainingLoad` confounder and a damped light; for people who train on more
   than half of the days the threshold rises slightly (rest days no longer
   pull the median down).
+- Körper-Check: `koerperCheck` takes `falseAlarms` and passes it to
+  `koerperCheckSeries`, so false-alarm feedback also applies to the
+  single-night API, as it already did for `koerperCheckSeries` and
+  `koerperCheckHistory`.
 - `rsaRespRate` / `RsaRespStream`: a slow sleeping heart no longer withholds the
   whole night. The old gate refused every window whose beat-rate Nyquist was
   under 24 br/min (sleeping HR under ~48 bpm). Each sub-window now withholds
