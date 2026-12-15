@@ -341,20 +341,47 @@ Metric<SriResult> _computeGarminSri(List<GarminDayInput> days) {
   final valid = List<bool>.filled(totalEpochs, false);
 
   final originMs = firstDate.millisecondsSinceEpoch;
+  bool usable(GarminSleepInput? s) =>
+      s != null &&
+      s.startMs != null &&
+      s.endMs != null &&
+      s.endMs! > s.startMs! &&
+      (s.endMs! - s.startMs!) <= 86400000;
+  // Calendar days whose night is recorded, and the earliest local bedtime
+  // seen, in minutes relative to 00:00 of the record's date (negative = the
+  // previous evening). A record dated D holds the night that ends on D, so
+  // the evening of D belongs to the night recorded under D+1.
+  final recordedDays = <int>{};
+  int? earliestBedtimeMin;
   for (final entry in parsedDates) {
     final s = entry.day.sleep;
-    if (s == null ||
-        s.startMs == null ||
-        s.endMs == null ||
-        s.endMs! <= s.startMs! ||
-        (s.endMs! - s.startMs!) > 86400000) {
-      continue;
+    if (s == null || !usable(s)) continue;
+    final dayIdx = entry.date.difference(firstDate).inDays;
+    recordedDays.add(dayIdx);
+    final offsetMs = s.utcOffsetMinutes.clamp(-720, 840) * 60000;
+    final bedMin = ((s.startMs! + offsetMs - originMs) / 60000.0).floor() -
+        dayIdx * epochsPerDay;
+    if (earliestBedtimeMin == null || bedMin < earliestBedtimeMin) {
+      earliestBedtimeMin = bedMin;
     }
+  }
+  // When the next night is missing (last day, or a day before a gap), the
+  // evening is not observed: the person may already be asleep. Wake counts
+  // only up to the earliest bedtime the data shows.
+  final openEveningEnd =
+      (epochsPerDay + (earliestBedtimeMin ?? 0)).clamp(0, epochsPerDay);
+
+  for (final entry in parsedDates) {
+    final maybeSleep = entry.day.sleep;
+    if (!usable(maybeSleep)) continue;
+    final s = maybeSleep!;
     final dayIdx = entry.date.difference(firstDate).inDays;
     final dayStartEpoch = dayIdx * epochsPerDay;
     // Mark this observed calendar day valid (so wake outside sleep counts as
     // observed wake, while days with no sleep record stay invalid/excluded).
-    for (var e = 0; e < epochsPerDay; e++) {
+    final validEnd =
+        recordedDays.contains(dayIdx + 1) ? epochsPerDay : openEveningEnd;
+    for (var e = 0; e < validEnd; e++) {
       valid[dayStartEpoch + e] = true;
     }
 
