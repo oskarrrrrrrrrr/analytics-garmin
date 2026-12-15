@@ -24,9 +24,9 @@
 // HONESTY. The thresholds and the fusion rules are an internal rule set,
 // ESTIMATE with low confidence. Defaults follow the first validation pass on
 // the Stanford wearable data (heart-rate signal only; see
-// docs/KOERPER-CHECK-VALIDATION.md on the validation branch): outside at
-// z 2.5, red at z 3.5, CUSUM k 0.25 / h 5, ≈1.0 yellow false alarm per
-// person-month, and red always gated on two independent strong signals.
+// docs/KOERPER-CHECK-VALIDATION.md): outside at z 2.5, red at z 3.5, a strong
+// signal alone yellow from z 4.5, CUSUM k 0.25 / h 5, ≈1.1 yellow false alarms
+// per person-month, and red always gated on two independent strong signals.
 // Product rule: only red may push a notification; yellow is passive. Every
 // threshold lives in [KoerperCheckConfig] for further tuning. The
 // output reports a STATE ("several signals are off in the illness
@@ -318,6 +318,22 @@ class KoerperCheckConfig {
   /// Signals that may trigger yellow on their own above [strongSingleZ].
   final Set<KoerperSignal> singleSignalYellow;
 
+  /// z at which ANY strong signal alone gives yellow, so that e.g. a resting
+  /// HR 17 bpm above normal is never green. In practice this is the resting
+  /// HR rule: respiratory rate and temperature already warn at
+  /// [strongSingleZ].
+  ///
+  /// 4.5, not [redZ]: on the Stanford heart-rate data every illness the
+  /// single-night rule caught between z 3.5 and 4.5 was also caught by the
+  /// slow-rise rule (26 of 41 onsets either way), while yellow false alarms
+  /// fell from 1.26 to 1.08 per person-month (paired bootstrap over
+  /// participants: −0.24 to −0.13). At 5.0 two onsets were lost. A
+  /// leave-one-participant-out choice over 3.0–7.0 picked 4.5 in at least
+  /// 116 of 117 folds. On a constant whole-number baseline z 4.5 means that
+  /// resting HR alone warns from +5 bpm, not from +4.
+  /// See docs/KOERPER-CHECK-VALIDATION.md, second pass.
+  final double loneStrongZ;
+
   /// Counting signals outside → yellow.
   final int yellowOutsideCount;
 
@@ -337,6 +353,7 @@ class KoerperCheckConfig {
   final int redConsecutiveNights;
 
   /// ... or [redStrongCount] strong signals at or above this z tonight.
+  /// (A single strong signal alone is handled by [loneStrongZ].)
   final double redZ;
 
   /// One-sided CUSUM slack (z units).
@@ -414,6 +431,7 @@ class KoerperCheckConfig {
       KoerperSignal.respRate,
       KoerperSignal.skinTemp,
     },
+    this.loneStrongZ = 4.5,
     this.yellowOutsideCount = 2,
     this.redStrongCount = 2,
     this.redOutsideCount = 3,
@@ -1078,12 +1096,13 @@ List<KoerperCheckDay> koerperCheckSeries(
             r,
       ];
       // Resp/temp alone above strongSingleZ, or ANY strong signal alone at
-      // or above redZ (e.g. RHR +17 bpm): never green, but never red alone.
+      // or above loneStrongZ (e.g. RHR +17 bpm): never green, but never red
+      // alone.
       final strongSingle = [
         for (final r in evaluated)
           if ((cfg.singleSignalYellow.contains(r.signal) &&
                   r.z! >= cfg.strongSingleZ) ||
-              (r.role == KoerperRole.strong && r.z! >= cfg.redZ))
+              (r.role == KoerperRole.strong && r.z! >= cfg.loneStrongZ))
             r,
       ];
 

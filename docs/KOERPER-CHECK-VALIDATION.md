@@ -206,6 +206,8 @@ PPG spot checks are not comparable to Garmin overnight HRV.
 ## Recommended default thresholds
 
 For the heart-rate signal. All figures come from the Stanford data. The
+second pass below adds one change to this table: a strong signal alone is
+yellow from z 4.5, not from red z. The
 **in-sample** figures come from choosing on the same 41 onsets; LOPO figures
 are out of sample.
 
@@ -293,6 +295,156 @@ out-of-sample evidence** either.
 The engine's two-strong-signal red gate cannot be validated here. That needs
 data with respiratory rate or skin temperature, i.e. Garmin, Oura or WHOOP
 nights with illness labels.
+
+## Second pass: cross-validated thresholds and whole-number sources
+
+This pass asked whether any setting is measurably better than the engine
+defaults without fitting the 41 onsets. Selection was always repeated
+leave-one-participant-out (LOPO) with the rule "most onsets caught at a pooled
+false-alarm cap, ties to fewer false alarms". Differences against the default
+carry a paired bootstrap over participants (95 %).
+
+Two engine states appear. The baseline and threshold grids ran on a replica of
+the heart-rate path of the engine as it was before whole-unit baselines were
+scored in steps; the replica matched that engine on all 17,870 compared night
+verdicts. The lone-signal table, its LOPO, the CUSUM h table and the
+training-load table were run on the current engine itself
+(`minReadySignals: 1`). The whole-unit change moved the Stanford result by one
+early warning (10 to 11) and one false-alarm run, so the grids were not
+repeated.
+
+### What did not improve
+
+- **Baseline window.** 2,660 combinations of window (14–56 nights), skipped
+  nights (0–5), minimum nights (7–21), scale estimator (MAD, SD, mean absolute
+  deviation, IQR and three blends) and scale floor. In-sample the best cell
+  looks better (28/41 at 1.12 false alarms per person-month). Chosen by LOPO it
+  is **worse** than the default: 22/41 at 1.28 (hit rate −20 to −2 pp). The
+  28 / 2 / 14 baseline with the MAD stays.
+- **Scale estimator at equal false alarms.** With thresholds rescaled so every
+  estimator runs at 1.26 false alarms per person-month, all seven catch 25–27
+  of 41 onsets. No difference.
+- **CUSUM run length and cap.** Dropping the three-rising-nights rule to 2 or 1
+  raises false alarms to 1.65 and 2.56 per person-month for 2–3 more onsets.
+  The cap (2, 3, 4, none) moves nothing by more than one onset.
+- **A separate two-night rule** (z above 1.5–2.5 on two nights in a row) adds
+  nothing the CUSUM does not already catch.
+- **The target of 0.5 yellow false alarms per person-month.** LOPO at that cap
+  holds out 10 of 41 onsets (0.47 false alarms); at 0.75 it is 20 of 41, at
+  1.0 it is 25 of 41. Resting HR alone cannot reach the target with a useful
+  hit rate.
+
+### What did: the lone strong signal
+
+A strong signal alone used to turn yellow at red z (3.5). For resting HR that
+single-night rule is a poor use of the false-alarm budget: alone it catches 12
+of 41 onsets at 0.54 false alarms per person-month, while the slow-rise rule
+alone catches 23 at 0.98.
+
+| Lone strong z | Onsets caught | Early (run starts −7..−1) | FA / person-month (pooled) |
+|---|---|---|---|
+| 3.0 | 26/41 | 11 | 1.45 |
+| 3.5 (before) | 26/41 | 11 | 1.26 |
+| 4.0 | 26/41 | 11 | 1.16 |
+| **4.5 (now)** | **26/41** | **11** | **1.08** |
+| 5.0 | 24/41 | 10 | 1.06 |
+| off | 23/41 | 10 | 0.98 |
+
+From 3.5 to 4.5 the false alarms fall by 0.13 to 0.24 per person-month (healthy
+participants: 144 runs to 124 in 117.9 person-months). The alerts at 4.5 are a
+subset of those at 3.5, so no onset can be gained and none was lost; the 95 %
+upper bound on a loss with 0 of 26 observed is about 11 % of caught onsets.
+LOPO over 3.0–7.0 and "off" picks 4.5 in 116 of 117 folds at a cap of 1.1 and
+in all 117 from 1.2 upward (held out: 26/41 at 1.08). On the 38 episodes with a
+chance window (25 caught, 66 %, as in the rerun table above) chance falls from
+29 % to 26 %, so the lift rises from +37 pp [19, 55] to +40 pp [23, 57]. The
+engine default is now `loneStrongZ: 4.5`; `redZ` and the red rules are
+untouched.
+
+The cost shows in the synthetic cohort below: the first alert of a strong
+illness comes about 0.1 nights later with a resting-HR spread of 2 bpm, and up
+to half a night later for a person whose resting HR barely moves (there z 4 is
++4 bpm, and that first night is now green).
+
+### A trade-off left as an option: CUSUM h 3
+
+| Setting | Onsets caught | Early | Early vs chance | Median lead of a fresh run | FA / person-month |
+|---|---|---|---|---|---|
+| lone 4.5, h 5 (default) | 26/41 | 11 (27 %) | +16 pp [2, 31] | 0 d | 1.08 |
+| lone 4.5, h 4 | 27/41 | 12 (29 %) | | 0 d | 1.23 |
+| lone 4.5, **h 3** | 27/41 | **17 (41 %)** | **+26 pp [9, 44]** | **2 d** | **1.34** |
+
+Counts are out of all 41 evaluable onsets; "vs chance" is on the 38 episodes
+with a chance window. h 3 is the only setting here with a lead time clearly
+above chance: 6 more onsets warned at least a day ahead (+5 to +26 pp against
+lone 3.5 with h 5) for 0.00 to +0.16 false alarms per person-month against
+that old default, or +0.26 against the new one. LOPO with h free and ties
+broken by early warnings picks h 3 in 113 of 117 folds once the cap allows
+1.35 (held out: 27/41, 17 early, 1.33). h 4 does not hold up: chosen for its
+extra onset, it holds out 26/41 at 1.23.
+
+h 3 stays an option (`cusumH: 3`) rather than the default: yellow is already
+at twice the 0.5 target, and whole-number resting HR (Garmin) is not the
+Fitbit minute median used here.
+
+### Training-load confounder, with steps as the load
+
+Stanford has no workouts, so the previous day's step total stood in as the
+load (8,658 of 8,858 nights have one; every day then counts as a training
+day). A day at 1.5× the personal 28-day median (13 % of nights) raises the
+next night's resting-HR z by 0.18 ± 0.12, at 2× (4 % of nights) by
+0.33 ± 0.20, and nights above z 2.5 go from 5.1 % to 8.1 % and 12.0 %. The
+premise holds, but the effect is small next to a whole light level:
+
+| Load ratio | Onsets caught | FA / person-month (pooled) |
+|---|---|---|
+| no load | 26/41 | 1.08 |
+| 1.25 | 21/41 | 0.92 |
+| 1.5 (default) | 23/41 | 1.07 |
+| 2.0 | 25/41 | 1.04 |
+| 3.0 | 26/41 | 1.09 |
+
+With a load on every day, damping at 1.5 cost 3 onsets for 0.01 false alarms.
+Steps are not training load, and a caller that passes workout energy on
+workout days only feeds a different distribution, so this does not test the
+real input; the default ratio is unchanged. It does say that a load known for
+every day should use a ratio of 2 or more.
+
+### Whole-number sources: a check of the one-step scale
+
+Garmin reports respiratory rate, resting HR, HRV and SpO₂ as whole numbers. A
+steady sleeper's respiratory rate reads 13, 13, 14, 13, ...: MAD 0, SD about
+half a step. The engine used to abstain on such a baseline. Respiratory rate
+is one of three strong signals and red needs two, so a watch without skin
+temperature could not reach red at all. The engine now scores such a baseline
+with a scale of at least one step, centred on the grouped-data median.
+
+Synthetic check (400 people × 150 nights, independent AR(1) Gaussian noise,
+whole-number reporting, no skin temperature; illness = 5 nights of respiratory
+rate, resting HR and HRV shifted together; moderate = +2.5 br/min, +5 bpm,
+HRV −20 %; strong = +4 br/min, +8 bpm, HRV −30 %):
+
+| True resp SD | True RHR SD | Engine | Resp evaluated | Healthy alert runs / month | Healthy red runs / month | Red, moderate illness | Red, strong illness |
+|---|---|---|---|---|---|---|---|
+| 0.25–0.6 | 2.0 | abstaining (before) | 0 % | 0.97 | 0.000 | 0 % | 0 % |
+| 0.25 | 2.0 | one-step scale | 100 % | 0.91 | 0.000 | 26 % | 94 % |
+| 0.4 | 2.0 | one-step scale | 100 % | 0.91 | 0.000 | 26 % | 94 % |
+| 0.6 | 2.0 | one-step scale | 100 % | 0.91 | 0.000 | 24 % | 91 % |
+| 0.4 | 0.8 | one-step scale | 100 % | 0.17 | 0.000 | 45 % | 100 % |
+| 0.4 | 0.4 | one-step scale | 100 % | 0.01 | 0.000 | 47 % | 100 % |
+
+(The healthy alert runs are 0.96 with the lone rule at 3.5 and 0.91 at 4.5;
+the red columns do not depend on it.) A mild illness (+1.5 br/min, +3 bpm,
+HRV −10 %) reaches red in 0 % and some alert in about 70 %. Two things this
+shows: red is reachable from whole numbers without firing on noise, and a
+resting HR that barely moves (SD 0.4 bpm, almost every night the same value)
+does not drift the CUSUM into false slow rises. Rounding still costs
+sensitivity: the same moderate illness reported without rounding reaches red
+in 53–59 %.
+
+The noise is Gaussian with no late or alcohol nights, so the false-alarm
+figures are a lower bound, and the illness shapes are assumptions, not data.
+**Red remains unvalidated against labelled illness.**
 
 ## Reproduce
 

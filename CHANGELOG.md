@@ -3,6 +3,17 @@
 ## Unreleased
 
 ### Changed
+- Körper-Check: a strong signal alone turns yellow from z 4.5
+  (`KoerperCheckConfig.loneStrongZ`), no longer from red z 3.5. In practice
+  this is the resting-HR-alone rule. On the Stanford heart-rate data yellow
+  false alarms fell from 1.26 to 1.08 per person-month (paired bootstrap
+  −0.24 to −0.13) with the same 26 of 41 onsets caught, and a
+  leave-one-participant-out choice picks 4.5 in 116 of 117 folds or more.
+  **Output change:** a resting HR alone at z 3.5–4.5 is green (still
+  explained as `outside`); on a constant whole-number baseline that is
+  +4 bpm, and yellow starts at +5. Red rules and `redZ` are unchanged.
+  `loneStrongZ: 3.5` restores the old behaviour. See
+  `docs/KOERPER-CHECK-VALIDATION.md`, second pass.
 - Körper-Check: a constant or whole-unit baseline no longer abstains. Garmin
   reports nightly respiration and resting HR as integers; a stable person's
   baseline (14, 14, 15, …) sat below one reporting step and the signal

@@ -388,13 +388,13 @@ void main() {
       expect(day.light, KoerperLight.green);
     });
 
-    test('a strong signal alone at or above red z is yellow, never green', () {
+    test('a strong signal alone far outside is yellow, never green', () {
       for (final s in [
         KoerperSignal.restingHr,
         KoerperSignal.respRate,
         KoerperSignal.skinTemp,
       ]) {
-        for (final z in [3.51, 5.0, 12.0]) {
+        for (final z in [4.51, 5.0, 12.0]) {
           final day = _last(_with([
             {s: _atZ(s, z)},
           ]));
@@ -407,6 +407,45 @@ void main() {
         {KoerperSignal.restingHr: 55 + 17},
       ]));
       expect(rhr17.light, KoerperLight.yellow);
+    });
+
+    test('resting HR alone warns from loneStrongZ (4.5), not from red z', () {
+      // Between red z and 4.5 a single night is explained but stays green:
+      // on the Stanford data those nights added false alarms and no onset
+      // the slow-rise rule had not already caught.
+      final below = _last(_with([
+        {KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, 4.4)},
+      ]));
+      expect(below.light, KoerperLight.green);
+      expect(below.reasons.single.kind, KoerperReasonKind.outside);
+      final above = _last(_with([
+        {KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, 4.6)},
+      ]));
+      expect(above.light, KoerperLight.yellow);
+      // The threshold is its own setting; red z is untouched by it.
+      const asBefore = KoerperCheckConfig(loneStrongZ: 3.5);
+      expect(asBefore.redZ, const KoerperCheckConfig().redZ);
+      final legacy = _last(
+          _with([
+            {KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, 3.6)},
+          ]),
+          config: asBefore);
+      expect(legacy.light, KoerperLight.yellow);
+      // Respiratory rate and temperature keep their own, lower rule.
+      final resp = _last(_with([
+        {KoerperSignal.respRate: _atZ(KoerperSignal.respRate, 3.1)},
+      ]));
+      expect(resp.light, KoerperLight.yellow);
+    });
+
+    test('two strong signals at red z are still red below loneStrongZ', () {
+      final day = _last(_with([
+        {
+          KoerperSignal.restingHr: _atZ(KoerperSignal.restingHr, 3.6),
+          KoerperSignal.respRate: _atZ(KoerperSignal.respRate, 3.6),
+        },
+      ]));
+      expect(day.light, KoerperLight.red);
     });
 
     test('respiratory rate alone between 2.5 and 3.0 stays green', () {
@@ -1011,28 +1050,40 @@ void main() {
       });
     }
 
-    test('constant RHR 58 and resp 14, then RHR 62 + resp 16: yellow, not red',
+    test('constant RHR 58 and resp 14, then RHR 63 + resp 16: yellow, not red',
         () {
-      final nights = [
-        for (var i = 0; i < 40; i++)
-          _night(i, override: {
-            KoerperSignal.restingHr: 58,
-            KoerperSignal.respRate: 14,
-          }),
-        _night(40, override: {
-          KoerperSignal.restingHr: 62,
-          KoerperSignal.respRate: 16,
-        }),
-      ];
-      final day = _last(nights);
+      List<KoerperNight> nights(double rhr) => [
+            for (var i = 0; i < 40; i++)
+              _night(i, override: {
+                KoerperSignal.restingHr: 58,
+                KoerperSignal.respRate: 14,
+              }),
+            _night(40, override: {
+              KoerperSignal.restingHr: rhr,
+              KoerperSignal.respRate: 16,
+            }),
+          ];
+      final day = _last(nights(63));
       final rhr = day.reading(KoerperSignal.restingHr);
       final resp = day.reading(KoerperSignal.respRate);
       expect(rhr.state, KoerperSignalState.evaluated);
-      expect(rhr.z, closeTo(4, 1e-9));
+      expect(rhr.z, closeTo(5, 1e-9));
       expect(resp.state, KoerperSignalState.evaluated);
       expect(resp.z, closeTo(2, 1e-9));
       expect(resp.outside, isFalse);
       expect(day.rawLight, KoerperLight.yellow);
+
+      // One bpm less (z 4) is below loneStrongZ: resting HR is the only
+      // signal outside, so the night is explained but green. With the lone
+      // rule at red z, as before the second validation pass, it is yellow.
+      final four = _last(nights(62));
+      expect(four.reading(KoerperSignal.restingHr).z, closeTo(4, 1e-9));
+      expect(four.reading(KoerperSignal.restingHr).outside, isTrue);
+      expect(four.rawLight, KoerperLight.green);
+      expect(
+          _last(nights(62), config: const KoerperCheckConfig(loneStrongZ: 3.5))
+              .rawLight,
+          KoerperLight.yellow);
     });
 
     test('resp 14 → 15 alone on a constant baseline is not yellow', () {
