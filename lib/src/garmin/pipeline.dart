@@ -384,7 +384,7 @@ GarminHistoryReport evaluateGarminHistory(
 }) {
   // Deduplicate by valid ISO calendar date and sort chronologically without
   // mutating the caller's list.
-  final days = _deduplicateAndSortDays(rawDays);
+  final days = deduplicateAndSortGarminDays(rawDays);
   final n = days.length;
   if (n == 0) {
     return GarminHistoryReport(
@@ -951,7 +951,12 @@ List<String> _trailingStr(List<String> xs, int n) =>
 double? _finiteInRange(double? v, double min, double max) =>
     (v != null && v.isFinite && v >= min && v <= max) ? v : null;
 
-List<GarminDayInput> _deduplicateAndSortDays(List<GarminDayInput> rawDays) {
+/// Drops days with malformed dates, merges duplicate dates (later entries win
+/// per field) and sorts by date: the exact day list [evaluateGarminHistory]
+/// evaluates. Package-internal: hidden from the public `garmin.dart` library.
+List<GarminDayInput> deduplicateAndSortGarminDays(
+  List<GarminDayInput> rawDays,
+) {
   final byDate = <String, GarminDayInput>{};
   for (final d in rawDays) {
     final s = d.date.trim();

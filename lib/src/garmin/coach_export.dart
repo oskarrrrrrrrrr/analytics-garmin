@@ -441,7 +441,12 @@ GarminCoachExport exportGarminHistoryForCoach({
   required GarminHistoryReport report,
   int? updatedAtEpochSec,
 }) {
-  final byDate = {for (final d in rawDays) d.date: d};
+  // Pair each evaluation with the same merged day the pipeline evaluated, so
+  // duplicate dates keep raw fields (calories, curves) aligned with
+  // `ev.workouts` by index.
+  final byDate = {
+    for (final d in deduplicateAndSortGarminDays(rawDays)) d.date: d,
+  };
   final metrics = <CoachMetricRow>[];
   final series = <CoachSeriesRow>[];
   final hypnogram = <CoachHypnogramRow>[];
@@ -565,11 +570,12 @@ GarminCoachExport exportGarminHistoryForCoach({
     }
   }
 
-  // Baselines from the latest day against the full history.
+  // Baselines from the latest day against the days before it (causal, like
+  // the day export): the latest value must not be part of its own baseline.
   final baselineRows = <CoachBaselineRow>[];
   final latest = report.latestDay;
   if (latest != null) {
-    final b = report.baselinesForNextDay;
+    final b = report.baselinesBeforeLastDay;
     final tsSec = updatedAtEpochSec ?? 0;
     void addBaseline(String key, double? current, List<double> hist) {
       if (current == null || !current.isFinite || hist.length < 3) return;
