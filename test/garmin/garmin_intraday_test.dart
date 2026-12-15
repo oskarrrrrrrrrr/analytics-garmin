@@ -425,8 +425,10 @@ void main() {
       );
     });
 
-    test('duplicate days: newer curve wins, empty curve filled', () {
-      final onlyStress = GarminDayInput(
+    test('duplicate days: the copy reaching later wins, empty filled', () {
+      // A later list entry holding only an early point (a midday fetch)
+      // must not cut off the full-day curve.
+      final early = GarminDayInput(
         date: '2026-12-10',
         restingHr: 52,
         intraday: GarminIntraday(stress: [GarminLevelPoint(_day0, 33)]),
@@ -434,11 +436,58 @@ void main() {
       final full = day(dailyStress: _payload());
       final ev = evaluateGarminHistory([
         full,
-        onlyStress,
+        early,
       ], profile: _profile).days.single;
-      expect(ev.intraday!.stress, [GarminLevelPoint(_day0, 33)]);
+      expect(ev.intraday!.stress, full.intraday!.stress);
       expect(ev.intraday!.bodyBattery, full.intraday!.bodyBattery);
+
+      // A copy that reaches further replaces the shorter one, per curve.
+      final late = GarminDayInput(
+        date: '2026-12-10',
+        restingHr: 52,
+        intraday: GarminIntraday(
+          stress: [GarminLevelPoint(_day0 + 86400000 - _min, 12)],
+        ),
+      );
+      final ev2 = evaluateGarminHistory([
+        full,
+        late,
+      ], profile: _profile).days.single;
+      expect(ev2.intraday!.stress, late.intraday!.stress);
+      expect(ev2.intraday!.bodyBattery, full.intraday!.bodyBattery);
     });
+  });
+
+  test('a payload for another calendar day is not attached', () {
+    expect(
+      GarminIntraday.fromGarminDailyStressJson(
+        _payload(),
+        expectedDate: '2026-12-11',
+      ),
+      isNull,
+    );
+    expect(
+      GarminIntraday.fromGarminDailyStressJson(
+        _payload(),
+        expectedDate: '2026-12-10',
+      ),
+      isNotNull,
+    );
+  });
+
+  test('descriptors naming missing columns fall back to positions', () {
+    final p = _payload();
+    p['stressValueDescriptorsDTOList'] = [
+      {'key': 'timestamp', 'index': 0},
+      {'key': 'stressLevel', 'index': 5},
+    ];
+    p['bodyBatteryValueDescriptorsDTOList'] = [
+      {'key': 'timestamp', 'index': 0},
+      {'key': 'bodyBatteryLevel', 'index': 7},
+    ];
+    final it = GarminIntraday.fromGarminDailyStressJson(p)!;
+    expect(it.bodyBattery, hasLength(96));
+    expect(it.stress, isNotEmpty);
   });
 
   test('performance: one year of 3-min payloads parses quickly', () {

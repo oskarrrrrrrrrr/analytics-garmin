@@ -85,57 +85,89 @@ class GarminIntraday {
   static GarminIntraday? fromGarminDailyStressJson(
     Map? json, {
     int bucketMs = kGarminIntradayBucketMs,
+    String? expectedDate,
   }) {
     if (json == null || bucketMs <= 0) return null;
+    // A payload for another day (cache-key or midnight off-by-one) must not
+    // be attached to this one.
+    final cal = json['calendarDate'];
+    if (expectedDate != null &&
+        cal is String &&
+        cal.trim().isNotEmpty &&
+        cal.trim() != expectedDate) {
+      return null;
+    }
 
+    const stressFallback = (ts: 0, level: 1);
+    const bbFallback = (ts: 0, level: 2);
     final stressCols = _columns(
       json['stressValueDescriptorsDTOList'],
       levelKey: 'stresslevel',
-      fallbackTs: 0,
-      fallbackLevel: 1,
+      fallbackTs: stressFallback.ts,
+      fallbackLevel: stressFallback.level,
     );
     final bbCols = _columns(
       json['bodyBatteryValueDescriptorsDTOList'],
       levelKey: 'bodybatterylevel',
-      fallbackTs: 0,
-      fallbackLevel: 2,
+      fallbackTs: bbFallback.ts,
+      fallbackLevel: bbFallback.level,
     );
 
-    var unmeasured = 0;
-    var activity = 0;
-    final stressByTs = <int, int>{};
-    final rawStress = json['stressValuesArray'];
-    if (rawStress is List) {
-      for (final row in rawStress) {
-        final cell = _cell(row, stressCols);
-        if (cell == null) continue;
-        final (ts, level) = cell;
-        if (level == -1) {
-          unmeasured++;
-        } else if (level == -2) {
-          activity++;
-        } else if (level >= 0 && level <= 100) {
-          stressByTs[ts] = level;
+    ({Map<int, int> byTs, int unmeasured, int activity}) readStress(
+        _Cols cols) {
+      var unmeasured = 0;
+      var activity = 0;
+      final byTs = <int, int>{};
+      final raw = json['stressValuesArray'];
+      if (raw is List) {
+        for (final row in raw) {
+          final cell = _cell(row, cols);
+          if (cell == null) continue;
+          final (ts, level) = cell;
+          if (level == -1) {
+            unmeasured++;
+          } else if (level == -2) {
+            activity++;
+          } else if (level >= 0 && level <= 100) {
+            byTs[ts] = level;
+          }
         }
       }
+      return (byTs: byTs, unmeasured: unmeasured, activity: activity);
     }
 
-    final bbByTs = <int, int>{};
-    final rawBb = json['bodyBatteryValuesArray'];
-    if (rawBb is List) {
-      for (final row in rawBb) {
-        final cell = _cell(row, bbCols);
-        if (cell == null) continue;
-        final (ts, level) = cell;
-        if (level >= 0 && level <= 100) bbByTs[ts] = level;
+    Map<int, int> readBb(_Cols cols) {
+      final byTs = <int, int>{};
+      final raw = json['bodyBatteryValuesArray'];
+      if (raw is List) {
+        for (final row in raw) {
+          final cell = _cell(row, cols);
+          if (cell == null) continue;
+          final (ts, level) = cell;
+          if (level >= 0 && level <= 100) byTs[ts] = level;
+        }
       }
+      return byTs;
     }
+
+    // Descriptors that name columns the rows do not have yield nothing; the
+    // positional layout is the next best guess rather than a silent blank.
+    var stressRead = readStress(stressCols);
+    if (stressRead.byTs.isEmpty && stressCols != stressFallback) {
+      final retry = readStress(stressFallback);
+      if (retry.byTs.isNotEmpty) stressRead = retry;
+    }
+    var bbByTs = readBb(bbCols);
+    if (bbByTs.isEmpty && bbCols != bbFallback) bbByTs = readBb(bbFallback);
 
     final out = GarminIntraday(
       bodyBattery: downsampleGarminLevels(_sorted(bbByTs), bucketMs: bucketMs),
-      stress: downsampleGarminLevels(_sorted(stressByTs), bucketMs: bucketMs),
-      stressUnmeasuredCount: unmeasured,
-      stressActivityCount: activity,
+      stress: downsampleGarminLevels(
+        _sorted(stressRead.byTs),
+        bucketMs: bucketMs,
+      ),
+      stressUnmeasuredCount: stressRead.unmeasured,
+      stressActivityCount: stressRead.activity,
       bucketMs: bucketMs,
     );
     return out.isEmpty ? null : out;
@@ -150,30 +182,38 @@ class GarminIntraday {
   List<List<GarminLevelPoint>> get stressSegments =>
       garminCurveSegments(stress, bucketMs: bucketMs);
 
-  /// Keeps this day's curves; fills an empty curve from [o].
+  /// Per curve, keeps whichever copy reaches later in the day (a midday
+  /// fetch must not cut off an evening one); ties keep this day's copy, and
+  /// an empty curve is filled from [o].
   GarminIntraday mergedWith(GarminIntraday? o) {
     if (o == null) return this;
-    final useOwnStress = stress.isNotEmpty || o.stress.isEmpty;
+    bool keepOwn(List<GarminLevelPoint> own, List<GarminLevelPoint> other) =>
+        other.isEmpty || (own.isNotEmpty && own.last.tMs >= other.last.tMs);
+    final useOwnStress = keepOwn(stress, o.stress);
+    final useOwnBb = keepOwn(bodyBattery, o.bodyBattery);
+    List<GarminLevelPoint> borrowed(List<GarminLevelPoint> pts) =>
+        o.bucketMs == bucketMs
+            ? pts
+            : downsampleGarminLevels(pts, bucketMs: bucketMs);
     return GarminIntraday(
-      bodyBattery: bodyBattery.isNotEmpty ? bodyBattery : o.bodyBattery,
-      stress: useOwnStress ? stress : o.stress,
-      stressUnmeasuredCount: useOwnStress
-          ? stressUnmeasuredCount
-          : o.stressUnmeasuredCount,
-      stressActivityCount: useOwnStress
-          ? stressActivityCount
-          : o.stressActivityCount,
+      bodyBattery: useOwnBb ? bodyBattery : borrowed(o.bodyBattery),
+      stress: useOwnStress ? stress : borrowed(o.stress),
+      stressUnmeasuredCount:
+          useOwnStress ? stressUnmeasuredCount : o.stressUnmeasuredCount,
+      stressActivityCount:
+          useOwnStress ? stressActivityCount : o.stressActivityCount,
       bucketMs: bucketMs,
     );
   }
 
   Map<String, dynamic> toJson() => {
-    'bucket_ms': bucketMs,
-    'body_battery': [for (final p in bodyBattery) p.toJson()],
-    'stress': [for (final p in stress) p.toJson()],
-    if (stressUnmeasuredCount > 0) 'stress_unmeasured': stressUnmeasuredCount,
-    if (stressActivityCount > 0) 'stress_activity': stressActivityCount,
-  };
+        'bucket_ms': bucketMs,
+        'body_battery': [for (final p in bodyBattery) p.toJson()],
+        'stress': [for (final p in stress) p.toJson()],
+        if (stressUnmeasuredCount > 0)
+          'stress_unmeasured': stressUnmeasuredCount,
+        if (stressActivityCount > 0) 'stress_activity': stressActivityCount,
+      };
 
   /// Inverse of [toJson]. Applies the same validation as the Garmin parser
   /// (range, sort, de-duplication) and caps each curve at one point per

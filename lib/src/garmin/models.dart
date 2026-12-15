@@ -691,7 +691,10 @@ class GarminDayInput {
       hrvDetails: GarminHrvDetails.fromGarminJson(hrv),
       sleepDetails: GarminSleepDetails.fromGarminJson(sleep),
       dailyDetails: GarminDailyDetails.fromGarminJson(summary),
-      intraday: GarminIntraday.fromGarminDailyStressJson(dailyStress),
+      intraday: GarminIntraday.fromGarminDailyStressJson(
+        dailyStress,
+        expectedDate: date,
+      ),
       sleep: parsedSleep,
       naps: naps,
       workouts: workouts,
