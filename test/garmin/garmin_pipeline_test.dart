@@ -121,7 +121,9 @@ void main() {
       expect(day.hrSeries.length, 3); // null entry dropped
       expect(day.respRate, 14.2);
       expect(day.skinTempDeltaC, 0.15);
-      expect(day.spo2Avg, 96.5);
+      // The fixture only has the daily summary `averageSpo2` (may include
+      // daytime readings); strictNocturnalOnly (default) keeps it out (L5).
+      expect(day.spo2Avg, isNull);
       expect(day.steps, 10450);
       expect(day.sleep, isNotNull);
       expect(day.sleep!.utcOffsetMinutes, 60);

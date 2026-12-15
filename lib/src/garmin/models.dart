@@ -154,16 +154,18 @@ class GarminSleepInput {
         ? json['dailySleepDTO'] as Map<String, dynamic>
         : json;
 
-    final startMs = _parseIsoOrMs(dto['sleepStartTimestampGMT'], assumeUtc: true) ??
-        _parseIsoOrMs(dto['sleepStartTimestampLocal']);
-    final endMs = _parseIsoOrMs(dto['sleepEndTimestampGMT'], assumeUtc: true) ??
-        _parseIsoOrMs(dto['sleepEndTimestampLocal']);
+    // `*Local` timestamps are the local wall clock without a zone. They are
+    // always read as wall-clock-as-UTC (never in the host zone), so the result
+    // does not depend on the machine the code runs on.
+    final gmtStart = _parseIsoOrMs(dto['sleepStartTimestampGMT'], assumeUtc: true);
+    final gmtEnd = _parseIsoOrMs(dto['sleepEndTimestampGMT'], assumeUtc: true);
+    final localStart =
+        _parseIsoOrMs(dto['sleepStartTimestampLocal'], assumeUtc: true);
+    final localEnd =
+        _parseIsoOrMs(dto['sleepEndTimestampLocal'], assumeUtc: true);
 
     // Infer local offset if both GMT and Local timestamps are present.
     var offsetMin = utcOffsetMinutes;
-    final gmtStart = _parseIsoOrMs(dto['sleepStartTimestampGMT'], assumeUtc: true);
-    final localStart =
-        _parseIsoOrMs(dto['sleepStartTimestampLocal'], assumeUtc: true);
     if (offsetMin == 0 && gmtStart != null && localStart != null) {
       final candidate = ((localStart - gmtStart) / 60000.0).round();
       if (candidate >= -720 && candidate <= 840) {
@@ -171,6 +173,10 @@ class GarminSleepInput {
       }
     }
     offsetMin = offsetMin.clamp(-720, 840);
+
+    // Without a GMT field, convert the wall clock with the known offset.
+    final startMs = gmtStart ?? _wallClockToUtcMs(localStart, offsetMin);
+    final endMs = gmtEnd ?? _wallClockToUtcMs(localEnd, offsetMin);
 
     final rawLevels = json['sleepLevels'] ?? dto['sleepLevels'];
     final stagesByStart = <int, GarminSleepStage>{};
@@ -278,22 +284,34 @@ class GarminWorkoutInput {
   factory GarminWorkoutInput.fromGarminConnectJson(
     Map<String, dynamic> json, {
     List<GarminTimedValue> hrSeries = const [],
+    int utcOffsetMinutes = 0,
   }) =>
-      tryFromGarminConnectJson(json, hrSeries: hrSeries) ??
+      tryFromGarminConnectJson(
+        json,
+        hrSeries: hrSeries,
+        utcOffsetMinutes: utcOffsetMinutes,
+      ) ??
       (throw const FormatException('Garmin activity without start time'));
 
   /// Like [fromGarminConnectJson] but returns null when the activity has no
   /// usable start time (never fabricates a 1970 workout).
+  ///
+  /// [utcOffsetMinutes] is only used when the payload has no GMT start and
+  /// the zone-less `startTimeLocal` wall clock has to be converted to UTC.
   static GarminWorkoutInput? tryFromGarminConnectJson(
     Map<String, dynamic> json, {
     List<GarminTimedValue> hrSeries = const [],
+    int utcOffsetMinutes = 0,
   }) {
     final summary = json['summaryDTO'] is Map
         ? <String, dynamic>{...json, ...(json['summaryDTO'] as Map).cast<String, dynamic>()}
         : json;
     final startMs = _parseIsoOrMs(summary['startTimeGMT'], assumeUtc: true) ??
         _parseIsoOrMs(summary['beginTimestamp'], assumeUtc: true) ??
-        _parseIsoOrMs(summary['startTimeLocal']);
+        _wallClockToUtcMs(
+          _parseIsoOrMs(summary['startTimeLocal'], assumeUtc: true),
+          utcOffsetMinutes,
+        );
     if (startMs == null || startMs <= 0) return null;
     final durSec = _asDouble(summary['elapsedDuration']) ??
         _asDouble(summary['duration']) ??
@@ -331,11 +349,13 @@ class GarminWorkoutInput {
     Map<String, dynamic> json, {
     List<int>? timeSecStream,
     List<num?>? hrStream,
+    int utcOffsetMinutes = 0,
   }) =>
       tryFromIntervalsIcuJson(
         json,
         timeSecStream: timeSecStream,
         hrStream: hrStream,
+        utcOffsetMinutes: utcOffsetMinutes,
       ) ??
       (throw const FormatException(
         'Intervals.icu activity without start time',
@@ -343,13 +363,20 @@ class GarminWorkoutInput {
 
   /// Like [fromIntervalsIcuJson] but returns null when the activity has no
   /// usable start time (never fabricates a 1970 workout).
+  ///
+  /// `start_date` is UTC. [utcOffsetMinutes] is only used for the zone-less
+  /// `start_date_local` fallback.
   static GarminWorkoutInput? tryFromIntervalsIcuJson(
     Map<String, dynamic> json, {
     List<int>? timeSecStream,
     List<num?>? hrStream,
+    int utcOffsetMinutes = 0,
   }) {
-    final startMs = _parseIsoOrMs(json['start_date']) ??
-        _parseIsoOrMs(json['start_date_local']);
+    final startMs = _parseIsoOrMs(json['start_date'], assumeUtc: true) ??
+        _wallClockToUtcMs(
+          _parseIsoOrMs(json['start_date_local'], assumeUtc: true),
+          utcOffsetMinutes,
+        );
     if (startMs == null || startMs <= 0) return null;
     final rawElapsed =
         _asInt(json['elapsed_time']) ?? _asInt(json['moving_time']) ?? 0;
@@ -629,7 +656,10 @@ class GarminDayInput {
       for (final item in rawHrvReadings) {
         if (item is! Map) continue;
         final ts = _parseIsoOrMs(item['readingTimeGMT'], assumeUtc: true) ??
-            _parseIsoOrMs(item['readingTimeLocal']);
+            _wallClockToUtcMs(
+              _parseIsoOrMs(item['readingTimeLocal'], assumeUtc: true),
+              parsedSleep?.utcOffsetMinutes ?? 0,
+            );
         final val = _inRange(_asDouble(item['hrvValue']), 1.0, 350.0);
         if (ts != null && val != null) {
           hrvByTs[ts] = val;
@@ -661,9 +691,12 @@ class GarminDayInput {
     );
 
     // 7. SpO2, Garmin native Sleep Score & Training Readiness, Stress, Body Battery, Steps.
+    // With [strictNocturnalOnly] (default) only the sleep value counts: the
+    // daily summary's `averageSpo2` may include daytime readings and would mix
+    // day and night values in the Körper-Check SpO2 baseline.
     final spo2 = _inRange(
       _asDouble(sleepDto?['averageSpO2Value']) ??
-          _asDouble(summary?['averageSpo2']),
+          (!strictNocturnalOnly ? _asDouble(summary?['averageSpo2']) : null),
       50.0,
       100.0,
     );
@@ -844,6 +877,11 @@ int? _asInt(Object? v) {
   }
   return null;
 }
+
+/// Converts a local wall-clock instant (parsed as if it were UTC) to real UTC
+/// epoch ms with a known offset. Host-independent by construction.
+int? _wallClockToUtcMs(int? wallClockMs, int utcOffsetMinutes) =>
+    wallClockMs == null ? null : wallClockMs - utcOffsetMinutes * 60000;
 
 int? _parseIsoOrMs(Object? v, {bool assumeUtc = false}) {
   if (v == null) return null;

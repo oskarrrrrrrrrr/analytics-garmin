@@ -24,6 +24,9 @@ class _DayAccumulator {
   double? respRate;
   double? skinTempDeltaC;
   double? spo2Avg;
+  /// UDS `averageSpo2`: a daily value that may include daytime readings.
+  /// Only used as a fallback when `strictNocturnalOnly` is false.
+  double? udsSpo2Avg;
   double? garminSleepScore;
   double? stressAvg;
   double? bodyBatteryMin;
@@ -147,7 +150,7 @@ List<GarminDayInput> parseGarminGdprExport({
       50.0,
       100.0,
     );
-    if (spo2 != null) acc.spo2Avg ??= spo2;
+    if (spo2 != null) acc.udsSpo2Avg ??= spo2;
 
     final resp = _inRange(
       _d(row['avgSleepRespirationValue']) ??
@@ -302,8 +305,13 @@ List<GarminDayInput> parseGarminGdprExport({
     if (readings is List) {
       for (final r in readings) {
         if (r is! Map) continue;
+        // `readingTimeLocal` is a zone-less wall clock: read it as UTC and
+        // apply the night's offset, never the host zone.
+        final localTs = _tsMs(r['readingTimeLocal'], assumeUtc: true);
         final ts = _tsMs(r['readingTimeGMT'], assumeUtc: true) ??
-            _tsMs(r['readingTimeLocal'], assumeUtc: false);
+            (localTs == null
+                ? null
+                : localTs - (acc.sleep?.utcOffsetMinutes ?? 0) * 60000);
         final val = _inRange(_d(r['hrvValue']), 1.0, 350.0);
         if (ts != null && val != null) {
           acc.hrv5MinByTs[ts] = val;
@@ -328,10 +336,6 @@ List<GarminDayInput> parseGarminGdprExport({
   }
 
   for (final act in flatActivities) {
-    final startMs = _tsMs(act['startTimeGmt'], assumeUtc: true) ??
-        _tsMs(act['beginTimestamp'], assumeUtc: true) ??
-        _tsMs(act['startTimeLocal'], assumeUtc: false);
-    if (startMs == null) continue;
     // Prefer local activity date from `startTimeLocal` so workouts just after
     // local midnight (e.g. 00:30 CEST) land on the local calendar day.
     // The GDPR export stores `startTimeLocal` as epoch millis of the local
@@ -339,6 +343,16 @@ List<GarminDayInput> parseGarminGdprExport({
     final rawLocal = act['startTimeLocal'];
     final localDate =
         rawLocal is num ? _wallClockDate(rawLocal) : _extractDate(rawLocal);
+    // Without a GMT start, convert the zone-less local wall clock with the
+    // offset of that day's night (0 if unknown), never the host zone.
+    final localWallMs = _tsMs(rawLocal, assumeUtc: true);
+    final startMs = _tsMs(act['startTimeGmt'], assumeUtc: true) ??
+        _tsMs(act['beginTimestamp'], assumeUtc: true) ??
+        (localWallMs == null
+            ? null
+            : localWallMs -
+                (byDate[localDate]?.sleep?.utcOffsetMinutes ?? 0) * 60000);
+    if (startMs == null) continue;
     final dt = DateTime.fromMillisecondsSinceEpoch(startMs, isUtc: true);
     final date = localDate ?? _ymd(dt);
 
@@ -398,6 +412,14 @@ List<GarminDayInput> parseGarminGdprExport({
       anaerobicTrainingEffect: extras.anaerobicTrainingEffect,
       vo2MaxValue: extras.vo2MaxValue,
     ));
+  }
+
+  // SpO2: the sleep value wins; the daily UDS value is only a fallback when
+  // daytime values are explicitly allowed.
+  if (!strictNocturnalOnly) {
+    for (final acc in byDate.values) {
+      acc.spo2Avg ??= acc.udsSpo2Avg;
+    }
   }
 
   if (strictNocturnalOnly) {
