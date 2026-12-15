@@ -27,7 +27,7 @@ Implemented APIs:
   context extends beyond the requested session. The existing bounded accel
   coverage and unobserved-run semantics remain in use.
 - Registry counters `found.core`, `found.rr_correction`, `found.energy`, `sleep.stage`,
-  `hrv.freq` and `activity.load` are 2; `night.rhythm` is 3. A group's own algorithm
+  `hrv.freq` and `activity.load` are 2; `night.rhythm` is 4. A group's own algorithm
   changes, including rounding and abstention, require a bump; dependency-only
   changes propagate through `deps`. One bump per group covers this PR:
   - `found.core`: Lomb-Scargle now subtracts the first timestamp.
@@ -38,7 +38,8 @@ Implemented APIs:
   - `hrv.freq`: adopted HRV rounding and non-finite-time abstention.
   - `night.rhythm`: adopted cosinor/circadian statistics, the cosinor singularity
     gate, timestamp-gap irregular-screen pairs and invalid-time refusals; counter 3
-    adds the RSA respiratory-rate alias limit per peak and the heart-rate tracking test.
+    adds the RSA respiratory-rate alias limit per peak and the heart-rate tracking test;
+    counter 4 the beat-level phase test and the alias veto (`rsaPhaseTracking`).
   - `activity.load`: adopted TRIMP, CTL/ATL and time-in-zone rounding.
   Other counters remain 1. `found.energy` preserves ordered minute billing;
   `found.staging_helpers`, `found.baseline_ewma` and `found.calibration` have no

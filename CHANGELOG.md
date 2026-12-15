@@ -47,6 +47,23 @@
   `koerperCheckSeries`, so false-alarm feedback also applies to the
   single-night API, as it already did for `koerperCheckSeries` and
   `koerperCheckHistory`.
+- `rsaRespRate` / `RsaRespStream`: a fast breathing rate folded down by the
+  beat timing is no longer published when breathing rises with heart rate
+  through the night. The heart-rate slope test cannot see that case. Peaks past
+  the alias limit must now also pass a beat-level phase test
+  (`rsaPhaseTracking`): an alias's phase follows every early or late beat
+  (coefficient 1), breathing's does not (0). A night whose peaks clearly follow
+  the heartbeat is withheld at any heart rate, which also catches true rates
+  above 30 br/min. Synthetic nights, values off by > 2 br/min: 140 → 3 on the
+  corpora used for design, 85 → 2 on the check corpora, 124 → 6 on fresh seeds;
+  nights at 12–20 br/min published 491 → 491, 270 → 269 and 343 → 339. Not
+  checked on real beat-to-beat nights. Limit: if breathing also follows the
+  heart within seconds (`hrv-fastk`), wrong values remain and right ones are
+  withheld. **Output change:** some nights that carried a rate are now absent,
+  a few rates move slightly because past-limit sub-windows drop out, and notes
+  state the phase coefficient. `RsaRespStream` checkpoints are version 5;
+  version 4 is refused. `night.rhythm` moves to counter 4. Needs a
+  `kAlgoVersion` bump in edge.
 - `rsaRespRate` / `RsaRespStream`: a slow sleeping heart no longer withholds the
   whole night. The old gate refused every window whose beat-rate Nyquist was
   under 24 br/min (sleeping HR under ~48 bpm). Each sub-window now withholds
@@ -72,6 +89,10 @@
   peak. `night.rhythm` moves to counter 3.
 
 ### Added
+- `tool/rsa_alias_corpus.dart`: check corpora for the beat-level phase test
+  (`heldout-coupled`, `hrv`, `hrv-arousal`, `hrv-coupled`, `hrv-quiet`,
+  `hrv-fastk`, `hrv-jitter`, `hrv-lowhrv-jitter15`) and corpus selection by
+  argument, so several processes can share a run.
 - `tool/rsa_alias_corpus.dart`: three more corpora for `rsaRespRate`.
   `coupled` (breathing rising 0.5–1.5 br/min per bpm of heart rate),
   `under39` (heart rate 31–36.5) and `blocks` (heart rate switching between

@@ -26,10 +26,12 @@
 //     its mirror image, so a peak is reported only where its mirror lies above
 //     [respHiHz] ([rsaUnambiguousHz]), or where the night's heart-rate drift
 //     shows the peak does not follow heart rate as a fold would
-//     ([rsaHrTrackingTest]); otherwise it could be a faster breather folded
-//     down and is withheld. A rate the window cannot
-//     resolve is ABSENT, never a spurious in-band peak dressed up as a normal
-//     number.
+//     ([rsaHrTrackingTest]) AND its phase does not follow the heartbeat beat
+//     by beat ([rsaPhaseTracking]); otherwise it could be a faster breather
+//     folded down and is withheld. A night whose peaks do follow the heartbeat
+//     beat by beat is withheld whatever the heart rate. A rate the window
+//     cannot resolve is ABSENT, never a spurious in-band peak dressed up as a
+//     normal number.
 //   * Neither estimator can see a TRUE rate above [respHiHz] (30 br/min). Such
 //     a window yields a low peak near the ceiling — or, below 60 bpm, a fold
 //     inside the band — not an absence: sustained adult tachypnea is outside
@@ -157,8 +159,10 @@ double rsaUnambiguousHz(double beatIntervalSec) {
 /// healthy sleep, where breathing varies far less than heart rate; no wrong
 /// value appeared for a true rate at or below half the heart rate. The same
 /// holds when heart rate switches between two levels in blocks (`blocks`,
-/// 2 of 50 published). Beat timing alone cannot separate the two readings in
-/// that regime; a second respiration source (RIIV, accelerometer) can.
+/// 2 of 50 published). The night-scale slope cannot separate the two readings
+/// in that regime, so a kept peak must also pass [rsaPhaseTracking], which
+/// asks the same question beat by beat, where breathing does not follow the
+/// heart.
 ///
 /// [resolutionBrpm] floors the residual scatter: a periodogram cannot place a
 /// peak closer than its resolution, one cycle per window (1/T; Press et al.,
@@ -226,13 +230,234 @@ const double rsaAliasSlopeCut = 0.5;
   return (slope: all.slope, se: all.se, pass: ok(all) && ok(low));
 }
 
-String _trackingNote(({double slope, double se, bool pass})? t) => t == null
-    ? ' (too few sub-windows, or too little heart-rate change, to test '
-        'whether the peak follows heart rate as an alias would)'
-    : ' (the peak moved ${t.slope.toStringAsFixed(2)} ± '
+/// Chunk length (seconds) of the beat-level phase test ([rsaPhaseTracking]):
+/// long enough to hold two cycles of the ~0.1 Hz heart-rate wave and about
+/// twenty beats, short enough that the slow heart-rate drift a night's
+/// breathing may share (sleep stages) is a straight line inside it.
+const double rsaPhaseChunkSec = 30;
+
+/// A chunk is left out of the phase test when its beats stray from an even
+/// grid by more than this (radians of one beat, RMS). The test is a
+/// first-order expansion in that deviation, and a chunk that large holds a
+/// heart-rate step (an arousal, a REM onset) or a missing beat.
+const double rsaPhaseMaxRmsRad = 1.0;
+
+/// Sub-windows the pooled phase coefficient needs before it is read.
+const int rsaPhaseMinSubwindows = 5;
+
+/// How far the phase of a night's respiratory peaks follows the heartbeat,
+/// beat by beat: 0 for breathing, 1 for an alias. Pooled over sub-windows from
+/// their [num] and [den] sums (see below); null under [rsaPhaseMinSubwindows]
+/// sub-windows with any lever arm.
+///
+/// WHY. The tachogram is sampled once per beat, so a rate above the beat
+/// Nyquist shows up at `HR − f` ([rsaUnambiguousHz]). That is an identity in
+/// PHASE, not only in the mean: with beat n at time t_n, a faster rate with
+/// phase Φ(t) is read as a slower one with phase 2π·n − Φ(t_n). Wherever beat
+/// n comes late or early against an even grid by ε_n, the apparent phase of an
+/// alias therefore moves by exactly 2π·ε_n / (beat interval): one full turn
+/// per beat interval. The phase of genuine breathing does not care when the
+/// beats fall. [rsaHrTrackingSlope] tests the night-scale consequence
+/// (sub-window medians), where breathing and heart rate can truly move
+/// together (sleep stages) and a coupling above 0.5 br/min per bpm swaps the
+/// two readings. This tests the same identity inside [rsaPhaseChunkSec]
+/// chunks, on the heart's beat-to-beat and ~0.1 Hz variability, which
+/// breathing rate does not follow.
+///
+/// METHOD. Per chunk, beats are stamped at the middle of their interval (an
+/// interval averages the modulation across it; internal choice). ε_n is
+/// the residual of those times on the beat index (ordinary least squares), and
+/// β_n = 2π·ε_n / (fitted beat interval). The chunk's intervals are fitted
+/// with mean + a·cos ωt + b·sin ωt at the sub-window's peak ω. If the phase
+/// follows the heartbeat by a share c, the model is that sinusoid with phase
+/// advanced by c·β_n; to first order that adds c·β_n·(a·sin ωt − b·cos ωt).
+/// c is the least-squares coefficient of the fit's residual on that term (the
+/// term itself cleared of the three basis functions), pooled over chunks and
+/// sub-windows: Σ num / Σ den. Its standard error is the weighted scatter of
+/// the per-sub-window ratios, inflated by √2 for the 50 % overlap as in
+/// [rsaHrTrackingSlope].
+///
+/// BASIS. Internal rule. The fold identity is the one [rsaUnambiguousHz]
+/// cites (Shannon 1949; DeBoer et al. 1984); the estimator is ordinary least
+/// squares. No paper proposes this test, and it never produces a value, it
+/// only withholds one. Synthetic nights only; no real beat-to-beat night was
+/// available for this change. Values off by > 2 br/min, before → after:
+///   * the corpora the constants were set on (`flat`, `drift`, `coupled`,
+///     `blocks` of `tool/rsa_alias_corpus.dart`): 140 → 3, with the same 491
+///     of 846 nights at 12–20 br/min published;
+///   * corpora run after that (other night models, coupling 0–1.3, arousals,
+///     low variability, beat-detection error), without `hrv-fastk`: 85 → 2,
+///     normal nights 270 → 269 of 579;
+///   * 1,669 nights on fresh seeds: 124 → 6, normal nights 343 → 339 of 690.
+///
+/// LIMITS.
+///   * If breathing rate itself follows heart rate by more than 0.5 br/min per
+///     bpm inside 30 s (on the 0.1 Hz wave, not just across sleep stages), the
+///     two readings swap again and no test on beat timing can tell them apart.
+///     On the `hrv-fastk` corpus the 9 wrong values stay and the 10 right ones
+///     are withheld. Not expected in sleep, and not verified here.
+///   * Beat-DETECTION error (optical sensors) is not heart-rate variability:
+///     the signal does not follow it. It pulls the coefficient of an alias
+///     down from 1 and that of breathing up from 0, both to below 0.5. So
+///     this test may only ever ADD a reason to withhold; passing it is not by
+///     itself a reason to publish. With the slope test dropped, 32 instead of
+///     6 of the 1,669 fresh nights published a wrong value.
+({double c, double se})? rsaPhaseTracking(List<double> num, List<double> den) {
+  if (num.length != den.length) return null;
+  var k = 0;
+  var sumNum = 0.0, sumDen = 0.0;
+  for (var i = 0; i < den.length; i++) {
+    if (!(den[i] > 0) || !num[i].isFinite || !den[i].isFinite) continue;
+    k++;
+    sumNum += num[i];
+    sumDen += den[i];
+  }
+  if (k < rsaPhaseMinSubwindows || !(sumDen > 0)) return null;
+  final c = sumNum / sumDen;
+  var v = 0.0;
+  for (var i = 0; i < den.length; i++) {
+    if (!(den[i] > 0) || !num[i].isFinite || !den[i].isFinite) continue;
+    final d = num[i] / den[i] - c;
+    v += den[i] * den[i] * d * d;
+  }
+  final se = math.sqrt(v / (sumDen * sumDen) * k / (k - 1)) * math.sqrt2;
+  return (c: c, se: se);
+}
+
+/// The two sums one sub-window contributes to [rsaPhaseTracking], for the
+/// peak at [pkHz]. [segT] (seconds) and [segNn] (ms) are the sub-window's
+/// beats; each [segT] is the time of the beat that ENDS its interval.
+({double num, double den}) _rsaPhaseSums(List<double> segT,
+    List<double> segNn, double start, double segSec, double pkHz) {
+  var num = 0.0, den = 0.0;
+  final w = 2 * math.pi * pkHz;
+  final chunks = (segSec / rsaPhaseChunkSec + 1e-9).floor();
+  for (var j = 0; j < chunks; j++) {
+    final t0 = start + j * rsaPhaseChunkSec;
+    final a = _lowerBound(segT, t0);
+    final b = _lowerBound(segT, t0 + rsaPhaseChunkSec);
+    final m = b - a;
+    if (m < 8) continue;
+    var covered = 0.0;
+    for (var i = a; i < b; i++) {
+      covered += segNn[i];
+    }
+    // The same completeness rule as the sub-window's own.
+    if (covered / 1000.0 < rsaPhaseChunkSec * 0.8) continue;
+    // Interval midpoints, on the chunk's own clock.
+    final tau = List<double>.generate(
+        m, (i) => segT[a + i] - t0 - segNn[a + i] / 2000.0);
+    final mi = (m - 1) / 2;
+    var mt = 0.0;
+    for (final x in tau) {
+      mt += x;
+    }
+    mt /= m;
+    var sii = 0.0, sit = 0.0;
+    for (var i = 0; i < m; i++) {
+      sii += (i - mi) * (i - mi);
+      sit += (i - mi) * (tau[i] - mt);
+    }
+    final beat = sit / sii; // fitted beat interval, seconds
+    if (!(beat > 0)) continue;
+    final beta = List<double>.filled(m, 0);
+    var ms = 0.0;
+    for (var i = 0; i < m; i++) {
+      beta[i] = 2 * math.pi * (tau[i] - (mt + beat * (i - mi))) / beat;
+      ms += beta[i] * beta[i];
+    }
+    if (math.sqrt(ms / m) > rsaPhaseMaxRmsRad) continue;
+    final co = List<double>.generate(m, (i) => math.cos(w * tau[i]));
+    final si = List<double>.generate(m, (i) => math.sin(w * tau[i]));
+    // Gram matrix of (1, cos, sin) and the fit of the intervals on it.
+    var g01 = 0.0, g02 = 0.0, g11 = 0.0, g12 = 0.0, g22 = 0.0;
+    var y0 = 0.0, y1 = 0.0, y2 = 0.0;
+    for (var i = 0; i < m; i++) {
+      final y = segNn[a + i];
+      g01 += co[i];
+      g02 += si[i];
+      g11 += co[i] * co[i];
+      g12 += co[i] * si[i];
+      g22 += si[i] * si[i];
+      y0 += y;
+      y1 += y * co[i];
+      y2 += y * si[i];
+    }
+    final g00 = m.toDouble();
+    final fit = _solveSym3(g00, g01, g02, g11, g12, g22, y0, y1, y2);
+    if (fit == null) continue;
+    var r0 = 0.0, r1 = 0.0, r2 = 0.0;
+    final reg = List<double>.filled(m, 0);
+    for (var i = 0; i < m; i++) {
+      reg[i] = beta[i] * (fit.$2 * si[i] - fit.$3 * co[i]);
+      r0 += reg[i];
+      r1 += reg[i] * co[i];
+      r2 += reg[i] * si[i];
+    }
+    final proj = _solveSym3(g00, g01, g02, g11, g12, g22, r0, r1, r2);
+    if (proj == null) continue;
+    for (var i = 0; i < m; i++) {
+      final resid =
+          segNn[a + i] - (fit.$1 + fit.$2 * co[i] + fit.$3 * si[i]);
+      final x = reg[i] - (proj.$1 + proj.$2 * co[i] + proj.$3 * si[i]);
+      num += resid * x;
+      den += x * x;
+    }
+  }
+  return (num: num, den: den);
+}
+
+/// Solves the symmetric 3×3 system G·x = v by Gaussian elimination with
+/// partial pivoting. Null when G is singular to rounding (a peak on the
+/// chunk's own beat Nyquist makes cos and sin the same column).
+(double, double, double)? _solveSym3(double g00, double g01, double g02,
+    double g11, double g12, double g22, double v0, double v1, double v2) {
+  final m = [
+    [g00, g01, g02, v0],
+    [g01, g11, g12, v1],
+    [g02, g12, g22, v2],
+  ];
+  final scale = [g00.abs(), g11.abs(), g22.abs()];
+  for (var c = 0; c < 3; c++) {
+    var piv = c;
+    for (var r = c + 1; r < 3; r++) {
+      if (m[r][c].abs() > m[piv][c].abs()) piv = r;
+    }
+    if (!(m[piv][c].abs() > 1e-9 * scale[c])) return null;
+    final swap = m[c];
+    m[c] = m[piv];
+    m[piv] = swap;
+    for (var r = 0; r < 3; r++) {
+      if (r == c) continue;
+      final f = m[r][c] / m[c][c];
+      for (var k = c; k < 4; k++) {
+        m[r][k] -= f * m[c][k];
+      }
+    }
+  }
+  return (m[0][3] / m[0][0], m[1][3] / m[1][1], m[2][3] / m[2][2]);
+}
+
+String _trackingNote(({double slope, double se, bool pass})? t,
+    [({double c, double se})? phase]) {
+  if (t == null) {
+    return ' (too few sub-windows, or too little heart-rate change, to test '
+        'whether the peak follows heart rate as an alias would)';
+  }
+  if (!t.pass) {
+    return ' (the peak moved ${t.slope.toStringAsFixed(2)} ± '
         '${t.se.toStringAsFixed(2)} br/min per bpm of heart rate; an alias '
         'moves 1, breathing 0, and this — or the slow-heart half of the '
         'night alone — could not rule out the alias)';
+  }
+  return phase == null
+      ? ' (too few sub-windows to test, beat by beat, whether the peak\'s '
+          'phase follows the heartbeat as an alias\'s would)'
+      : ' (beat by beat the peak\'s phase followed the heartbeat '
+          '${phase.c.toStringAsFixed(2)} ± ${phase.se.toStringAsFixed(2)} of '
+          'the way; an alias follows 1, breathing 0, and this could not rule '
+          'out the alias)';
+}
 
 String _withheldForHeartRate(double beatSec, double okHz) =>
     'sleeping heart rate ${(60 / beatSec).toStringAsFixed(1)} bpm (median '
@@ -454,8 +679,17 @@ class _RsaSegmentResult {
   // kind 1: the sub-window's own ceiling; kind 6: its unambiguous limit.
   // br/min.
   final double? ceilingBrpm;
+  // kinds 0 and 6: the sub-window's sums for the beat-level phase test
+  // ([rsaPhaseTracking]); both 0 when no chunk of it could be used.
+  final double? phaseNum, phaseDen;
   const _RsaSegmentResult(this.kind,
-      [this.brpm, this.peakHz, this.power, this.ceilingBrpm, this.hrBpm]);
+      [this.brpm,
+      this.peakHz,
+      this.power,
+      this.ceilingBrpm,
+      this.hrBpm,
+      this.phaseNum,
+      this.phaseDen]);
 
   Map<String, dynamic> toJson() => {
         'kind': kind,
@@ -464,6 +698,8 @@ class _RsaSegmentResult {
         'power': power == null ? null : encodeDouble(power!),
         'ceiling': ceilingBrpm == null ? null : encodeDouble(ceilingBrpm!),
         'hr': hrBpm == null ? null : encodeDouble(hrBpm!),
+        'pn': phaseNum == null ? null : encodeDouble(phaseNum!),
+        'pd': phaseDen == null ? null : encodeDouble(phaseDen!),
       };
 }
 
@@ -519,11 +755,13 @@ _RsaSegmentResult _rsaSegment(
   // peak — not the strongest one below the limit, which would be the spurious
   // in-band structure the 24 br/min cap used to publish.
   final hr = 60 / segBeat;
+  final ph = _rsaPhaseSums(segT, segNn, start, segSec, pk);
   if (pk >= segOk) {
     return _RsaSegmentResult(
-        6, pk * 60.0, pk, _powerAt(ls, pk), segOk * 60, hr);
+        6, pk * 60.0, pk, _powerAt(ls, pk), segOk * 60, hr, ph.num, ph.den);
   }
-  return _RsaSegmentResult(0, pk * 60.0, pk, _powerAt(ls, pk), null, hr);
+  return _RsaSegmentResult(
+      0, pk * 60.0, pk, _powerAt(ls, pk), null, hr, ph.num, ph.den);
 }
 
 Metric<RespEstimate> _rsaMetricFromSegments(
@@ -541,6 +779,7 @@ Metric<RespEstimate> _rsaMetricFromSegments(
   final peakHz = <double>[];
   final peakPwr = <double>[];
   final peakHr = <double>[];
+  final peakPn = <double>[], peakPd = <double>[];
   final amb = <_RsaSegmentResult>[];
   var atCeiling = 0, atFloor = 0, belowBand = 0, thin = 0, gappy = 0;
   var ambiguous = 0;
@@ -554,6 +793,8 @@ Metric<RespEstimate> _rsaMetricFromSegments(
       peakHz.add(segment.peakHz!);
       peakPwr.add(segment.power!);
       peakHr.add(segment.hrBpm!);
+      peakPn.add(segment.phaseNum!);
+      peakPd.add(segment.phaseDen!);
     } else if (segment.kind == 1) {
       atCeiling++;
       ceilingLo = math.min(ceilingLo, segment.ceilingBrpm!);
@@ -577,17 +818,30 @@ Metric<RespEstimate> _rsaMetricFromSegments(
   // the breathing rate, not a fold of a faster one ([rsaHrTrackingSlope]).
   // Tested over the night's peaks on both sides of the limit: an alias would
   // drag the whole set's slope toward 1.
+  //
+  // BOTH tests must clear the peaks: the slope across the night AND the phase
+  // beat by beat ([rsaPhaseTracking]), with two standard errors to spare. The
+  // slope alone passes a fold when breathing rises with heart rate through
+  // the night; the phase alone passes one when the beat times are noisy.
   ({double slope, double se, bool pass})? tracking;
+  ({double c, double se})? ambPhase;
   var kept = 0;
   if (amb.isNotEmpty) {
     tracking = rsaHrTrackingTest([...peakHr, for (final a in amb) a.hrBpm!],
         [...peaks, for (final a in amb) a.brpm!],
         resolutionBrpm: 60 / segSec);
-    if (tracking != null && tracking.pass) {
+    ambPhase = rsaPhaseTracking([for (final a in amb) a.phaseNum!],
+        [for (final a in amb) a.phaseDen!]);
+    if (tracking != null &&
+        tracking.pass &&
+        ambPhase != null &&
+        ambPhase.c + 2 * ambPhase.se < rsaAliasSlopeCut) {
       for (final a in amb) {
         peaks.add(a.brpm!);
         peakHz.add(a.peakHz!);
         peakPwr.add(a.power!);
+        peakPn.add(a.phaseNum!);
+        peakPd.add(a.phaseDen!);
       }
       kept = amb.length;
       ambiguous = 0;
@@ -608,7 +862,7 @@ Metric<RespEstimate> _rsaMetricFromSegments(
                 'where at sleeping heart rate '
                 '${(60 / beatSec).toStringAsFixed(1)} bpm the peak could be '
                 'an alias of a faster rate folded down by the beat timing'
-                '${_trackingNote(tracking)}'
+                '${_trackingNote(tracking, ambPhase)}'
       ),
       (
         belowBand,
@@ -674,7 +928,26 @@ Metric<RespEstimate> _rsaMetricFromSegments(
       note: 'HF peak unstable across the window\'s own sub-windows — only '
           '$within of $voters ${round6(segSec)}s sub-windows fall '
           'within ${round6(tolBrpm)} br/min of the median; withheld'
-          '${ambiguous > 0 ? '; $ambiguous of them peaked past the alias limit${_trackingNote(tracking)}' : ''}',
+          '${ambiguous > 0 ? '; $ambiguous of them peaked past the alias limit${_trackingNote(tracking, ambPhase)}' : ''}',
+    );
+  }
+  // ALIAS VETO. The peaks the rate would rest on, tested as a set: if their
+  // phase follows the heartbeat beat by beat — nearer an alias (1) than
+  // breathing (0) with two standard errors to spare — the night's peak is a
+  // faster rate folded down, whatever side of the alias limit it lies on.
+  // That covers what the limit cannot: a true rate at or above [respHiHz],
+  // whose fold counts as unambiguous, at any heart rate.
+  final nightPhase = rsaPhaseTracking(peakPn, peakPd);
+  if (nightPhase != null &&
+      nightPhase.c - 2 * nightPhase.se > rsaAliasSlopeCut) {
+    return Metric<RespEstimate>.absent(
+      tier: Tier.high,
+      inputs_used: inputs,
+      note: 'HF peak is an alias — beat by beat its phase followed the '
+          'heartbeat ${nightPhase.c.toStringAsFixed(2)} ± '
+          '${nightPhase.se.toStringAsFixed(2)} of the way (an alias follows '
+          '1, breathing 0): a faster rate folded down by the beat timing; '
+          'withheld',
     );
   }
   // ONE SOURCE for the reported triple. `brpm` used to be median(peaks) while
@@ -710,7 +983,7 @@ Metric<RespEstimate> _rsaMetricFromSegments(
         'all come from the medoid sub-window); PRV-derived; this window could '
         'resolve up to ${round6(hiHz * 60)} br/min'
         '${okHz < hiHz ? ', free of aliasing below ${(okHz * 60).toStringAsFixed(1)} br/min' : ''}'
-        '${kept > 0 ? '; $kept sub-windows past that limit kept because their peak did not follow heart rate (${tracking!.slope.toStringAsFixed(2)} ± ${tracking.se.toStringAsFixed(2)} br/min per bpm; an alias moves 1)' : ''}',
+        '${kept > 0 ? '; $kept sub-windows past that limit kept because their peak did not follow heart rate (${tracking!.slope.toStringAsFixed(2)} ± ${tracking.se.toStringAsFixed(2)} br/min per bpm across the night, ${ambPhase!.c.toStringAsFixed(2)} ± ${ambPhase.se.toStringAsFixed(2)} of the way beat by beat; an alias moves 1)' : ''}',
   );
 }
 
@@ -719,10 +992,12 @@ Metric<RespEstimate> _rsaMetricFromSegments(
 /// The whole-input ceiling comes from the MEDIAN beat interval, so every folded
 /// NN is kept once more in [_sorted] ([double.compareTo] order, as `median`
 /// sorts); a snapshot merges the tail in. Checkpoint version 3 also carries
-/// the floor outcomes; version 4 the alias-ambiguity outcome (kind 6). Versions
-/// 1 and 2 are refused because their closed windows did not apply the floor
-/// guard; version 3 because its closed windows withheld every sub-window under
-/// a 24 br/min Nyquist instead of testing the peak.
+/// the floor outcomes; version 4 the alias-ambiguity outcome (kind 6); version
+/// 5 each peak's sums for the beat-level phase test. Versions 1 and 2 are
+/// refused because their closed windows did not apply the floor guard; version
+/// 3 because its closed windows withheld every sub-window under a 24 br/min
+/// Nyquist instead of testing the peak; version 4 because its closed windows
+/// carry no phase sums, so the phase test could not be applied to them.
 // Welch 1967; Lomb 1976; Scargle 1982; Press & Rybicki 1989; DeBoer, Karemaker &
 // Strackee 1984, as in rsaRespRate(). Shared segment scoring, retained exact NN
 // median and provisional windows reproduce batch.
@@ -741,7 +1016,7 @@ class RsaRespStream {
       if (field(j, 'type') != 'RsaRespStream') {
         throw const FormatException('not an RsaRespStream checkpoint');
       }
-      if (field(j, 'version') != 4) {
+      if (field(j, 'version') != 5) {
         throw const FormatException('unsupported RsaRespStream version');
       }
       final n = decodeCount(field(j, 'n'));
@@ -781,16 +1056,28 @@ class RsaRespStream {
         final power = decodeDoubleOrNull(field(r, 'power'));
         final ceiling = decodeDoubleOrNull(field(r, 'ceiling'));
         final hr = decodeDoubleOrNull(field(r, 'hr'));
+        final pn = decodeDoubleOrNull(field(r, 'pn'));
+        final pd = decodeDoubleOrNull(field(r, 'pd'));
         final hasPeak = kind == 0 || kind == 6;
         if (hasPeak !=
-                (brpm != null && peakHz != null && power != null && hr != null) ||
+                (brpm != null &&
+                    peakHz != null &&
+                    power != null &&
+                    hr != null &&
+                    pn != null &&
+                    pd != null) ||
             (!hasPeak &&
-                (brpm != null || peakHz != null || power != null || hr != null)) ||
+                (brpm != null ||
+                    peakHz != null ||
+                    power != null ||
+                    hr != null ||
+                    pn != null ||
+                    pd != null)) ||
             (kind == 1 || kind == 6) != (ceiling != null)) {
           throw const FormatException('invalid RSA segment');
         }
-        s._closed
-            .add(_RsaSegmentResult(kind, brpm, peakHz, power, ceiling, hr));
+        s._closed.add(
+            _RsaSegmentResult(kind, brpm, peakHz, power, ceiling, hr, pn, pd));
       }
       return s;
     } on FormatException {
@@ -802,7 +1089,7 @@ class RsaRespStream {
 
   Map<String, dynamic> toJson() => {
         'type': 'RsaRespStream',
-        'version': 4,
+        'version': 5,
         'n': _n,
         'first': _first == null ? null : encodeDouble(_first!),
         'last': _last == null ? null : encodeDouble(_last!),
