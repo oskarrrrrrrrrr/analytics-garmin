@@ -146,6 +146,20 @@ double rsaUnambiguousHz(double beatIntervalSec) {
 /// inflated by √2 because adjacent Welch sub-windows overlap by half and
 /// share their beats.
 ///
+/// LIMIT. "A genuine breathing peak does not follow heart rate" is an
+/// assumption. If breathing rises k br/min per bpm with heart rate through
+/// the night, the genuine peak has slope k and the fold of a faster rate has
+/// slope 1 − k. Above k = 0.5 the fold is the flatter of the two and passes
+/// as breathing. On the `coupled` corpus of `tool/rsa_alias_corpus.dart`
+/// (140 nights per k): no published value off by > 2 br/min at k 0.5, 12 at
+/// k 0.6, 30 at k 0.75, 37 at k 1.0. Every one had a true rate above half
+/// the heart rate (fewer than two beats per breath), which is not expected in
+/// healthy sleep, where breathing varies far less than heart rate; no wrong
+/// value appeared for a true rate at or below half the heart rate. The same
+/// holds when heart rate switches between two levels in blocks (`blocks`,
+/// 2 of 50 published). Beat timing alone cannot separate the two readings in
+/// that regime; a second respiration source (RIIV, accelerometer) can.
+///
 /// [resolutionBrpm] floors the residual scatter: a periodogram cannot place a
 /// peak closer than its resolution, one cycle per window (1/T; Press et al.,
 /// Numerical Recipes §13.8), 0.2 br/min for a 300 s sub-window. Without the

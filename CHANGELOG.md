@@ -61,6 +61,15 @@
   peak. `night.rhythm` moves to counter 3.
 
 ### Added
+- `tool/rsa_alias_corpus.dart`: three more corpora for `rsaRespRate`.
+  `coupled` (breathing rising 0.5–1.5 br/min per bpm of heart rate),
+  `under39` (heart rate 31–36.5) and `blocks` (heart rate switching between
+  two levels inside every sub-window). They measure a limit of the heart-rate
+  tracking test that is now stated on `rsaHrTrackingSlope`: when breathing
+  follows heart rate by more than 0.5 br/min per bpm and the true rate is
+  above half the heart rate, a fold is published as breathing (12, 30 and 37
+  of 140 nights at a coupling of 0.6, 0.75 and 1.0; none at 0.5). No output
+  change.
 - `stageMinuteRanges`: a [lo, hi] range of minutes per sleep stage (wake,
   light, deep, REM, and NREM = light + deep). `lo` counts epochs that can only
   be that stage: HR-covered, labelled so, and every deciding score at least

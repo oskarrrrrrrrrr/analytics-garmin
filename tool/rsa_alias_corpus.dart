@@ -26,6 +26,18 @@
 //           9–29, unseen seeds (504 nights)
 // nobreath: the drift model with no RSA, HR 40–55, 4 seeds (16 nights) — must
 //           publish nothing
+// coupled : the drift model with breathing rising 0.5–1.5 br/min per bpm of
+//           heart rate, HR 40–55 × true 10–28, 2 seeds (140 nights per
+//           coupling). Past 0.5 a fold (slope 1 − k) looks more like breathing
+//           than breathing does (slope k); this corpus measures what the
+//           heart-rate tracking test then publishes. One summary per coupling.
+// under39 : the drift model at HR 31–36.5 × true 10–18, 2 seeds (40 nights):
+//           below ~39 bpm nothing in the band is free of aliasing and the
+//           night is withheld before the tracking test runs
+// blocks  : heart rate switching between two levels every 150 s, so every
+//           5-min sub-window mixes both; 42/56, 44/58, 46/62 bpm × true
+//           12–28, 2 seeds (54 nights). The sub-window's median beat interval
+//           then describes only one of the two levels.
 //
 // "In claim" below means a true rate under 29.5 br/min: the module states it
 // cannot see a true rate at or above 30 (`respHiHz`).
@@ -77,6 +89,30 @@ Night driftNight(double hr0, double br0, double k, int seed,
     prev = s;
     final v = 60000 / hr +
         (rsa ? (600 / br) * math.sin(phase) : 0) +
+        20 * math.sin(2 * math.pi * 0.08 * s + phi) +
+        (r.nextDouble() - .5) * 16;
+    clock += v;
+    nn.add(v);
+    t.add(clock);
+  }
+  return (nn: nn, t: t, trueMed: _median(brs));
+}
+
+Night blockNight(double hrA, double hrB, double br0, int seed) {
+  final r =
+      math.Random(seed * 31 + (hrA * 10).round() + 150 + (br0 * 3).round());
+  final phi = r.nextDouble() * 6.28;
+  final nn = <double>[], t = <double>[], brs = <double>[];
+  var clock = 0.0, phase = 0.0, prev = 0.0;
+  while (clock < 3 * 3600 * 1000) {
+    final s = clock / 1000;
+    final hr = ((s ~/ 150) % 2 == 0) ? hrA : hrB;
+    final br = br0 + 0.5 * math.sin(2 * math.pi * s / 1300);
+    brs.add(br);
+    phase += 2 * math.pi * (br / 60) * (s - prev);
+    prev = s;
+    final v = 60000 / hr +
+        (600 / br) * math.sin(phase) +
         20 * math.sin(2 * math.pi * 0.08 * s + phi) +
         (r.nextDouble() - .5) * 16;
     clock += v;
@@ -180,6 +216,32 @@ void main() {
     for (var seed = 0; seed < 4; seed++) {
       run('nobreath', 'hr $hr seed $seed',
           driftNight(hr, 14, 0, seed, rsa: false));
+    }
+  }
+  for (final k in [0.5, 0.6, 0.75, 1.0, 1.5]) {
+    for (final hr in [40.0, 42.0, 44.0, 46.0, 48.0, 50.0, 55.0]) {
+      for (final br in [10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0,
+          28.0]) {
+        for (var seed = 0; seed < 2; seed++) {
+          run('coupled-k$k', 'hr $hr br $br seed $seed',
+              driftNight(hr, br, k, seed));
+        }
+      }
+    }
+  }
+  for (final hr in [31.0, 33.0, 35.0, 36.5]) {
+    for (final br in [10.0, 12.0, 14.0, 16.0, 18.0]) {
+      for (var seed = 0; seed < 2; seed++) {
+        run('under39', 'hr $hr br $br seed $seed',
+            driftNight(hr, br, 0, seed));
+      }
+    }
+  }
+  for (final (a, b) in [(42.0, 56.0), (44.0, 58.0), (46.0, 62.0)]) {
+    for (final br in [12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0]) {
+      for (var seed = 0; seed < 2; seed++) {
+        run('blocks', 'hr $a/$b br $br seed $seed', blockNight(a, b, br, seed));
+      }
     }
   }
   print('');
