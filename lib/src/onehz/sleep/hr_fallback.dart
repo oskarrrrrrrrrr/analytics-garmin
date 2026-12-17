@@ -64,7 +64,7 @@ HrLedWindow? hrLedSleepWindow(
   int Function(int tsSec)? tzOffsetResolver,
 }) {
   final n = hr1hz.length < tsSec.length ? hr1hz.length : tsSec.length;
-  if (n < minDurationSec ~/ 2) return null;
+  if (n == 0 || n < minDurationSec ~/ 2) return null;
 
   // 1. Threshold: sleep HR sits meaningfully below the waking level. Prefer the
   //    daytime baseline (×0.90 ≈ a 10% dip); else the night's own lower quartile.
@@ -85,12 +85,10 @@ HrLedWindow? hrLedSleepWindow(
   threshold ??= percentile(valid, 30);
   if (threshold == null) return null;
 
-  // 2. Smoothed HR (rolling median over ~[smoothSec] samples) so a single spike
-  //    or dropout doesn't fragment the dip. Off-skin (≤0) stays off-skin.
-  final win = smoothSec.round().clamp(1, n);
-  final smooth = _rollingMedianValidOnly(hr1hz, win);
-
-  // 3. "Low" mask: valid AND under threshold.
+  // Smooth in elapsed seconds. Only a measured sample can start or end
+  // a dip. The explicit bridge below still allows brief internal dropouts.
+  final smooth = _rollingMedianValidOnly(hr1hz, tsSec, n,
+      smoothSec.round().clamp(1, n), maxSampleGapSec);
   bool low(int i) => smooth[i] > 0 && smooth[i] < threshold!;
 
   // 4. Longest low run, bridging brief arousals (gap-aware via real timestamps).
@@ -136,7 +134,7 @@ HrLedWindow? hrLedSleepWindow(
         break;
       }
     }
-    final dur = tsSec[(j - 1).clamp(0, n - 1)] - tsSec[i];
+    final dur = tsSec[(j - 1).clamp(0, n - 1)] - tsSec[i] + 1;
     runs.add((start: i, end: j, dur: dur));
     // After a hole j is the first sample of the next stretch, still a candidate
     // run start; every other break stops on a non-low j.
@@ -205,7 +203,28 @@ HrLedWindow? hrLedSleepWindow(
   return HrLedWindow(onsetSec, offsetSec, threshold);
 }
 
-/// Rolling median over a centered window of [win] samples, treating ≤0 / NaN as
-/// missing (they are skipped, not counted as 0). Output ≤0 marks "still missing".
-List<double> _rollingMedianValidOnly(List<double> xs, int win) =>
-    slidingMediansValidOnly(xs, win);
+/// A centered median within a contiguous recording. Never smooth across
+/// the same holes that terminate runs, even with a wide smoothing window.
+List<double> _rollingMedianValidOnly(
+    List<double> xs, List<int> ts, int n, int win, int maxGap) {
+  final out = List<double>.filled(n, 0);
+  final half = win ~/ 2;
+  var lo = 0, hi = 0;
+  for (var i = 0; i < n; i++) {
+    if (i > 0 && ts[i] - ts[i - 1] > maxGap) lo = hi = i;
+    while (lo < i && ts[i] - ts[lo] > half) {
+      lo++;
+    }
+    while (hi < n && ts[hi] - ts[i] <= half &&
+        (hi <= i || ts[hi] - ts[hi - 1] <= maxGap)) {
+      hi++;
+    }
+    if (!xs[i].isFinite || xs[i] <= 0) continue;
+    final buf = <double>[];
+    for (var k = lo; k < hi; k++) {
+      if (xs[k].isFinite && xs[k] > 0) buf.add(xs[k]);
+    }
+    out[i] = median(buf) ?? 0;
+  }
+  return out;
+}

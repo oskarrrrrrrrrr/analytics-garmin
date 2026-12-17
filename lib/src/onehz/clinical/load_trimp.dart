@@ -438,11 +438,13 @@ NetTrimp? netTrimpAboveQuiet(
   required double? quietHrr,
   required Sex sex,
   bool bankDailyLoad = false,
+  List<int>? minuteKeys,
 }) {
   if (!_netAnchorsValid(restingHr, maxHr, quietHrr)) return null;
+  if (minuteKeys != null && minuteKeys.length != hrPerMin.length) return null;
   final acc = _NetAccumulator(restingHr!, maxHr!, quietHrr!, sex, bankDailyLoad);
-  for (final hr in hrPerMin) {
-    acc.add(hr);
+  for (var i = 0; i < hrPerMin.length; i++) {
+    acc.add(hrPerMin[i], minuteKeys?[i]);
   }
   return acc.minutes == 0 ? null : acc.result;
 }
@@ -472,13 +474,61 @@ class _NetAccumulator {
         quietRate = quietHrr *
             StrainScorer.banisterY(quietHrr, female: sex == Sex.female);
 
-  /// Adds one minute; false (and no change) for an off-skin/non-finite one.
-  bool add(double hr) {
+  // For a time-stamped day, a sustained rise after sitting can be real
+  // effort even when the rolling waking median includes a lot of activity.
+  // Keep the larger of the two light-load estimates, never their sum.
+  // Session pricing and exercise minutes remain independent of this floor.
+  final _recent = <double>[];
+  int? _previous;
+  int _run = 0;
+  double _reference = 0, _pending = 0, _relative = 0;
+  void _breakRun() {
+    _recent.clear();
+    _run = 0;
+    _pending = 0;
+    above = 0;
+  }
+
+  void _observeRise(double x) {
+    if (_run == 0 && _recent.length == 10) {
+      _reference = median(_recent)!;
+    }
+    // Require a ten-point rise in reserve for three continuous minutes.
+    // After onset use hysteresis, and re-establish rest after 30 minutes.
+    final threshold = _run < 3 ? .10 : .05;
+    if ((_run > 0 || _recent.length == 10) &&
+        x >= .15 && x >= _reference + threshold) {
+      // An exercise minute sustains a rise but is already fully priced in
+      // the exercise accumulator. Never charge for that minute twice.
+      if (x < exerciseFloorHrr) {
+        final base = _reference * StrainScorer.banisterY(_reference, female: female);
+        _pending += x * StrainScorer.banisterY(x, female: female) - base;
+      }
+      if (++_run >= 3) {
+        _relative += _pending;
+        _pending = 0;
+      }
+      if (_run == 30) _breakRun();
+    } else {
+      _run = 0;
+      _pending = 0;
+    }
+    if (_recent.length == 10) _recent.removeAt(0);
+    _recent.add(x);
+  }
+
+  /// Invalid minutes interrupt a rise and earn no load.
+  bool add(double hr, int? minute) {
+    if (bankDailyLoad && minute != null) {
+      if (_previous != null && minute != _previous! + 1) _breakRun();
+      _previous = minute;
+    }
     if (!hr.isFinite || hr <= 0) {
-      above = 0;
+      _breakRun();
       return false;
     } // same guard as banisterTrimp
     final x = math.min(1.0, math.max(0.0, (hr - restingHr) / reserve));
+    if (bankDailyLoad && minute != null) _observeRise(x);
     final e = x * StrainScorer.banisterY(x, female: female) - quietRate;
     if (x >= exerciseFloorHrr) {
       above = 0;
@@ -503,7 +553,7 @@ class _NetAccumulator {
     return true;
   }
 
-  NetTrimp get result => NetTrimp(exercise, bankDailyLoad ? peakLiving : living, minutes);
+  NetTrimp get result => NetTrimp(exercise, bankDailyLoad ? math.max(peakLiving, _relative) : living, minutes);
 }
 
 /// Headline 0–21 strain from per-minute wake HR: Banister TRIMP above this
@@ -523,10 +573,11 @@ Metric<double> strainScoreFromSeries(
   required Sex sex,
   required bool quietSettled,
   bool bankDailyLoad = false,
+  List<int>? minuteKeys,
 }) {
   const inputs = ['hr_per_min', 'resting_hr', 'max_hr', 'quiet_waking_hrr'];
   final n = netTrimpAboveQuiet(hrPerMin,
-      restingHr: restingHr, maxHr: maxHr, quietHrr: quietHrr, sex: sex, bankDailyLoad: bankDailyLoad);
+      restingHr: restingHr, maxHr: maxHr, quietHrr: quietHrr, sex: sex, bankDailyLoad: bankDailyLoad, minuteKeys: minuteKeys);
   if (n == null) {
     return const Metric<double>.absent(
       tier: Tier.estimate,
@@ -540,7 +591,9 @@ Metric<double> strainScoreFromSeries(
     inputs: inputs,
     quietSettled: quietSettled,
     settledNote:
-        'Banister TRIMP above your quiet-waking level, log-mapped to 0–21',
+        bankDailyLoad && minuteKeys != null
+          ? 'Daily TRIMP above quiet waking with sustained local rises, log-mapped to 0–21'
+          : 'Banister TRIMP above your quiet-waking level, log-mapped to 0–21',
   );
 }
 
@@ -552,7 +605,8 @@ Metric<double> strainScoreFromSeries(
 /// only grows, so the curve never drops below what the exercise minutes alone
 /// score.
 ///
-/// NOT MONOTONE, deliberately. Living minutes net among themselves, so
+/// Daily mode is monotone. With epoch [minuteKeys], the daily light load
+/// also checks sustained rises after a measured baseline. In session mode: Living minutes net among themselves, so
 /// positive living banked earlier (a busy morning above Q) can be netted back
 /// out by a quiet evening below it, and the curve declines by exactly that —
 /// e.g. 120 min at 0.30 HRR, 45 min at 145 bpm, then 735 min at 0.10 HRR
@@ -569,13 +623,15 @@ List<double>? strainCurveFromSeries(
   required double? quietHrr,
   required Sex sex,
   bool bankDailyLoad = false,
+  List<int>? minuteKeys,
 }) {
   if (!_netAnchorsValid(restingHr, maxHr, quietHrr)) return null;
+  if (minuteKeys != null && minuteKeys.length != hrPerMin.length) return null;
   final acc = _NetAccumulator(restingHr!, maxHr!, quietHrr!, sex, bankDailyLoad);
   final out = List<double>.filled(hrPerMin.length, 0.0);
   var last = 0.0;
   for (var i = 0; i < hrPerMin.length; i++) {
-    if (acc.add(hrPerMin[i])) last = strainFromNetTrimp(acc.result.net);
+    if (acc.add(hrPerMin[i], minuteKeys?[i])) last = strainFromNetTrimp(acc.result.net);
     out[i] = last;
   }
   return acc.minutes == 0 ? null : out;
